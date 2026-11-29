@@ -1,0 +1,35 @@
+{
+  "level": "protein",
+  "contrast": {
+    "group_by": "Condition",
+    "group_a": [
+      "Control"
+    ],
+    "group_b": [
+      "Treated"
+    ]
+  },
+  "design": "unpaired",
+  "test": "moderated",
+  "prior": "limma-trend-intensity-n-peptides",
+  "prior_used": "limma-trend-intensity-n-peptides",
+  "correction": "bh",
+  "covariates": [],
+  "hit_rule": "adj.P \u003C 0.05, |log2FC| \u003E= 1",
+  "detection_enabled": true,
+  "detection_q": 0.01,
+  "enrichment_enabled": false,
+  "enrichment_sources": [
+    "GO:BP",
+    "GO:MF",
+    "GO:CC",
+    "REAC",
+    "KEGG"
+  ],
+  "enrichment_direction": "separate",
+  "marker_panels": [],
+  "additional_metadata_csvs": [],
+  "command": "prism differential -d \u0022C:\\data\\cohort\\PRISM-Output\u0022 --level protein --design unpaired --group-by Condition -a Control -b Treated --test moderated --prior limma-trend-intensity-n-peptides --correction bh --alpha 0.05 --min-log2fc 1 --report --enrichment-direction separate --organism hsapiens",
+  "detection_test": "Fisher exact, unpaired, Benjamini-Hochberg",
+  "enrichment_organism": "hsapiens"
+}

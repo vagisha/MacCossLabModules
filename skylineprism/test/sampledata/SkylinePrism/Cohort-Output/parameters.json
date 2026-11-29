@@ -1,0 +1,144 @@
+{
+  "pipeline_version": "26.33.0",
+  "processing_date": "2026-11-29T00:16:51.8136529Z",
+  "host": "test-host",
+  "source_files": [
+    "C:\\data\\cohort\\PRISM-Output\\Batch1.parquet",
+    "C:\\data\\cohort\\PRISM-Output\\Batch2.parquet"
+  ],
+  "fasta_files": null,
+  "processing_parameters": {
+    "data": {
+      "abundance_column": null,
+      "rt_column": null,
+      "peptide_column": null,
+      "protein_column": null,
+      "protein_name_column": null,
+      "sample_column": null,
+      "transition_column": null,
+      "precursor_column": null,
+      "fragment_column": null,
+      "batch_column": null,
+      "sample_type_column": null
+    },
+    "transition_rollup": {
+      "method": "sum",
+      "min_transitions": 1,
+      "topn_count": 3,
+      "topn_selection": "correlation",
+      "topn_weighting": "sqrt",
+      "consensus_regularization": 0.1,
+      "use_ms1": false,
+      "library_path": null,
+      "library_min_fragments": 3,
+      "library_mz_tolerance": 0.02,
+      "library_outlier_threshold": 1,
+      "library_remove_outliers": true,
+      "library_fitting_method": "noise_gated_ratio",
+      "library_noise_sigma": 3,
+      "library_assist": null
+    },
+    "global_normalization": {
+      "method": "rt_lowess",
+      "rt_lowess": {
+        "frac": 0.3,
+        "n_grid_points": 100
+      }
+    },
+    "batch_correction": {
+      "enabled": true,
+      "peptide_level": true,
+      "protein_level": true,
+      "method": "combat",
+      "reference_anchored": false,
+      "reference_type": "reference",
+      "auto_revert": false
+    },
+    "protein_rollup": {
+      "method": "median_polish",
+      "min_peptides": 2,
+      "topn": {
+        "n": 3,
+        "selection": "median_abundance"
+      },
+      "ibaq": {
+        "fasta_path": null,
+        "enzyme": "trypsin",
+        "missed_cleavages": 0,
+        "min_peptide_length": 6,
+        "max_peptide_length": 30
+      }
+    },
+    "protein_normalization": {
+      "method": "median"
+    },
+    "marker_normalization": {
+      "enabled": false,
+      "protein_list": null,
+      "protein_list_file": null,
+      "method": "pc1"
+    },
+    "sample_annotations": {
+      "reference_pattern": [
+        "-Pool-",
+        "-Pool_",
+        "_Pool_",
+        "CommercialPool",
+        "Ref",
+        "Reference"
+      ],
+      "qc_pattern": [
+        "-QC-",
+        "-QC_",
+        "_QC_",
+        "QC",
+        "Control",
+        "StudyPool",
+        "Quality Control"
+      ]
+    },
+    "parsimony": {
+      "enabled": true,
+      "fasta_path": null,
+      "shared_peptide_handling": "all_groups",
+      "enzyme": "trypsin",
+      "enzyme_specificity": "full"
+    },
+    "output": {
+      "format": "parquet",
+      "include_residuals": true
+    },
+    "qc_report": {
+      "enabled": true,
+      "save_plots": true,
+      "peak_quality": true
+    },
+    "sample_outlier_detection": {
+      "enabled": true,
+      "action": "report",
+      "method": "iqr",
+      "iqr_multiplier": 1.5,
+      "fold_threshold": 0.1
+    },
+    "metadata": {
+      "batch_column": null,
+      "sample_type_column": null
+    },
+    "processing": {
+      "n_workers": 1,
+      "peptide_batch_size": 2000,
+      "merge_memory_mb": 0
+    },
+    "batch_estimation": {
+      "method": "none",
+      "n_batches": null,
+      "gap_iqr_multiplier": 1.5
+    }
+  },
+  "statistics": {
+    "n_samples": 192,
+    "n_peptides": 327,
+    "n_proteins": 51,
+    "n_protein_groups": 51
+  }
+}
