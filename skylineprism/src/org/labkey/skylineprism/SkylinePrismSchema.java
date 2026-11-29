@@ -124,6 +124,7 @@ public class SkylinePrismSchema extends UserSchema
         {
             SkylinePrismTable table = new SkylinePrismTable(SkylinePrismManager.getTableInfoContrast(), this, cf, List.of(toAnalysisRun()));
             setDetailsURL(table, COL_NAME, SkylinePrismController.ShowContrastAction.class);
+            setDetailsURL(table, COL_ANALYSIS_RUN_ID, SkylinePrismController.ShowRunAction.class, COL_ANALYSIS_RUN_ID);
             return table;
         }
         if (TABLE_DIFFERENTIAL_RESULT.equalsIgnoreCase(name))
@@ -131,6 +132,7 @@ public class SkylinePrismSchema extends UserSchema
             SkylinePrismTable table = new SkylinePrismTable(SkylinePrismManager.getTableInfoDifferentialResult(), this, cf,
                     List.of(toContrast(), toAnalysisRun()));
             setDetailsURL(table, COL_FEATURE_ID, SkylinePrismController.ShowFeatureAction.class);
+            setDetailsURL(table, COL_CONTRAST_ID, SkylinePrismController.ShowContrastAction.class, COL_CONTRAST_ID);
             addTargetedMSLink(table, COL_SKYLINE_PROTEIN, "Skyline Protein", TARGETEDMS_PROTEIN_ACTION,
                     SkylinePrismManager.skylineProteinSql(ExprColumn.STR_TABLE_ALIAS, "Id"),
                     SkylinePrismManager.skylineProteinSql(ExprColumn.STR_TABLE_ALIAS, "Label"));
@@ -157,7 +159,13 @@ public class SkylinePrismSchema extends UserSchema
     /** Links a column to an action of this module that takes the row's Id. */
     private void setDetailsURL(SkylinePrismTable table, String column, Class<? extends Controller> action)
     {
-        table.getMutableColumnOrThrow(column).setURL(new DetailsURL(new ActionURL(action, getContainer()), PARAM_ID, FieldKey.fromParts(COL_ID)));
+        setDetailsURL(table, column, action, COL_ID);
+    }
+
+    /** Links a column to an action of this module that takes the value of idColumn. */
+    private void setDetailsURL(SkylinePrismTable table, String column, Class<? extends Controller> action, String idColumn)
+    {
+        table.getMutableColumnOrThrow(column).setURL(new DetailsURL(new ActionURL(action, getContainer()), PARAM_ID, FieldKey.fromParts(idColumn)));
     }
 
     /**

@@ -174,7 +174,7 @@ public class SkylinePrismController extends SpringActionController
             URLHelper qcReportUrl = getQcReportUrl(_run);
             if (qcReportUrl != null)
             {
-                rows.add(TR(TH(at(scope, "row"), cl(LABEL_CLASS), "QC report"),
+                rows.add(TR(TH(at(scope, "row").cl(LABEL_CLASS), "QC report"),
                         TD(A(at(href, qcReportUrl, target, "_blank", rel, "noopener noreferrer"), QC_REPORT_HTML))));
             }
 
@@ -545,7 +545,7 @@ public class SkylinePrismController extends SpringActionController
 
     private static Renderable property(String label, @Nullable Object value)
     {
-        return TR(TH(at(scope, "row"), cl(LABEL_CLASS), label), TD(value instanceof Renderable r ? r : value == null ? "" : String.valueOf(value)));
+        return TR(TH(at(scope, "row").cl(LABEL_CLASS), label), TD(value instanceof Renderable r ? r : value == null ? "" : String.valueOf(value)));
     }
 
     private static String formatDate(@Nullable Date date)
