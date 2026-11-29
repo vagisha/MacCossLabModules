@@ -29,8 +29,10 @@ import java.io.StringReader;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -49,8 +51,8 @@ public class PrismOutputParser
     private static final String NOT_AVAILABLE = "NA";
     private static final Set<String> SAMPLE_FIXED_COLUMNS = Set.of("sample_id", "sample", "sample_type", "batch", "acquired_time", "run_order");
 
-    /** Contents of parameters.json. */
-    public record RunInfo(@Nullable String prismVersion, @Nullable Timestamp processingDate, @Nullable String host,
+    /** Contents of parameters.json. processingDateText is processing_date as written, and processingDate is its parsed value. */
+    public record RunInfo(@Nullable String prismVersion, @Nullable String processingDateText, @Nullable Timestamp processingDate, @Nullable String host,
                           @NotNull List<String> sourceFiles, @Nullable Integer sampleCount, @Nullable Integer peptideCount,
                           @Nullable Integer proteinCount, @Nullable Integer proteinGroupCount, @NotNull String json) {}
 
@@ -108,9 +110,11 @@ public class PrismOutputParser
             }
         }
         JSONObject statistics = root.optJSONObject("statistics");
+        String processingDate = string(root, "processing_date");
         return new RunInfo(
                 string(root, "pipeline_version"),
-                parseInstant(string(root, "processing_date")),
+                processingDate,
+                parseInstant(processingDate),
                 string(root, "host"),
                 sourceFiles,
                 integer(statistics, "n_samples"),
@@ -135,9 +139,11 @@ public class PrismOutputParser
         return dot > 0 ? name.substring(0, dot) : name;
     }
 
+    /** @throws IllegalArgumentException if a sample_id is in the file more than once */
     public static @NotNull List<SampleInfo> parseSamples(@NotNull Reader reader) throws IOException
     {
         List<SampleInfo> samples = new ArrayList<>();
+        Set<String> sampleIds = new HashSet<>();
         try (PrismCsvReader csv = new PrismCsvReader(reader))
         {
             requireColumn(csv, "sample_id", "sample_metadata.csv");
@@ -150,6 +156,7 @@ public class PrismOutputParser
                 {
                     continue;
                 }
+                requireUnique(sampleIds, sampleId, "sample_id", "sample_metadata.csv");
                 int separator = sampleId.lastIndexOf(SAMPLE_ID_SEPARATOR);
                 String replicateName = row.get("sample");
                 if (replicateName == null)
@@ -173,9 +180,11 @@ public class PrismOutputParser
         return samples;
     }
 
+    /** @throws IllegalArgumentException if a GroupID is in the file more than once */
     public static @NotNull List<ProteinGroupInfo> parseProteinGroups(@NotNull Reader reader) throws IOException
     {
         List<ProteinGroupInfo> groups = new ArrayList<>();
+        Set<String> groupIds = new HashSet<>();
         try (PrismCsvReader csv = new PrismCsvReader(reader))
         {
             requireColumn(csv, "GroupID", "protein_groups.csv");
@@ -187,6 +196,7 @@ public class PrismOutputParser
                 {
                     continue;
                 }
+                requireUnique(groupIds, groupId, "GroupID", "protein_groups.csv");
                 groups.add(new ProteinGroupInfo(groupId, text(row.get("LeadingProtein")), text(row.get("LeadingUniProtID")),
                         text(row.get("LeadingGeneName")), text(row.get("LeadingName")), text(row.get("LeadingDescription")),
                         row.get("MemberProteins"), row.get("SubsumedProteins"), parseInteger(row.get("NPeptides")),
@@ -329,15 +339,20 @@ public class PrismOutputParser
         return NOT_AVAILABLE.equals(value) ? null : value;
     }
 
+    /** Parses an ISO 8601 date and time. A value with no offset, as .NET writes an unspecified DateTime, is read as local time. */
     private static @Nullable Timestamp parseInstant(@Nullable String value)
     {
+        if (value == null)
+        {
+            return null;
+        }
         try
         {
-            return value == null ? null : Timestamp.from(Instant.parse(value));
+            return Timestamp.from(OffsetDateTime.parse(value).toInstant());
         }
         catch (DateTimeParseException e)
         {
-            return null;
+            return parseLocalDateTime(value);
         }
     }
 
@@ -351,6 +366,14 @@ public class PrismOutputParser
         catch (DateTimeParseException e)
         {
             return null;
+        }
+    }
+
+    private static void requireUnique(Set<String> seen, String id, String column, String fileName)
+    {
+        if (!seen.add(id))
+        {
+            throw new IllegalArgumentException(fileName + " has the " + column + " '" + id + "' more than once");
         }
     }
 
@@ -399,6 +422,7 @@ public class PrismOutputParser
             RunInfo run = parseParameters(json);
             assertEquals("26.33.0", run.prismVersion());
             assertEquals("HOST1", run.host());
+            assertEquals("2026-11-29T00:16:51.8136529Z", run.processingDateText());
             assertEquals(Timestamp.from(Instant.parse("2026-11-29T00:16:51.8136529Z")), run.processingDate());
             assertEquals(List.of("C:\\data\\out\\Batch1.parquet", "/data/out/Batch2.parquet"), run.sourceFiles());
             assertEquals(Integer.valueOf(192), run.sampleCount());
@@ -407,8 +431,15 @@ public class PrismOutputParser
             assertEquals(Integer.valueOf(50), run.proteinGroupCount());
             assertEquals("The whole file should be kept", json, run.json());
 
+            assertEquals("A date with an offset other than Z should be parsed",
+                    Timestamp.from(Instant.parse("2026-11-29T00:16:51Z")),
+                    parseParameters("{\"processing_date\": \"2026-11-28T16:16:51-08:00\"}").processingDate());
+            assertEquals("A date with no offset should be read as local time", Timestamp.valueOf("2026-11-29 00:16:51.8136529"),
+                    parseParameters("{\"processing_date\": \"2026-11-29T00:16:51.8136529\"}").processingDate());
+
             run = parseParameters("{}");
             assertNull(run.prismVersion());
+            assertNull(run.processingDateText());
             assertNull(run.processingDate());
             assertNull(run.sampleCount());
             assertTrue(run.sourceFiles().isEmpty());
@@ -460,6 +491,10 @@ public class PrismOutputParser
             assertNull(sample.acquiredTime());
             assertNull(sample.runOrder());
             assertEquals(Map.of("SampleType", "Standard", "AnalyteConcentration", "1.5"), sample.annotations());
+
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                    () -> parseSamples(new StringReader("sample_id,sample\nS001__@__Batch1,S001\nS001__@__Batch1,S001\n")));
+            assertEquals("sample_metadata.csv has the sample_id 'S001__@__Batch1' more than once", e.getMessage());
         }
 
         @Test
@@ -490,6 +525,10 @@ public class PrismOutputParser
             assertEquals("Protein one, isoform 2", group.leadingDescription());
             assertEquals("P1;P2", group.memberProteins());
             assertNull(group.subsumedProteins());
+
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                    () -> parseProteinGroups(new StringReader("GroupID,NPeptides\nPG0001,3\nPG0001,4\n")));
+            assertEquals("protein_groups.csv has the GroupID 'PG0001' more than once", e.getMessage());
         }
 
         @Test

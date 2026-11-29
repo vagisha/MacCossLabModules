@@ -41,9 +41,9 @@ CREATE TABLE skylineprism.AnalysisInput
 (
     Id SERIAL NOT NULL,
     AnalysisRunId INT NOT NULL,
-    SourceFile VARCHAR(1000) NOT NULL,
+    SourceFile TEXT NOT NULL,
     -- File name of SourceFile without its extension. Matches the Skyline document's file name.
-    DocumentName VARCHAR(255) NOT NULL,
+    DocumentName TEXT NOT NULL,
 
     CONSTRAINT PK_AnalysisInput PRIMARY KEY (Id),
     CONSTRAINT FK_AnalysisInput_AnalysisRun FOREIGN KEY (AnalysisRunId) REFERENCES skylineprism.AnalysisRun (Id) ON DELETE CASCADE
@@ -55,11 +55,11 @@ CREATE TABLE skylineprism.Sample
     Id SERIAL NOT NULL,
     AnalysisRunId INT NOT NULL,
     -- sample_id from sample_metadata.csv, <ReplicateName>__@__<SourceDocument>.
-    PrismSampleId VARCHAR(500) NOT NULL,
-    ReplicateName VARCHAR(255) NOT NULL,
-    SourceDocument VARCHAR(255),
+    PrismSampleId TEXT NOT NULL,
+    ReplicateName TEXT NOT NULL,
+    SourceDocument TEXT,
     SampleType VARCHAR(50),
-    Batch VARCHAR(255),
+    Batch TEXT,
     AcquiredTime TIMESTAMP,
     RunOrder INT,
 
@@ -114,13 +114,13 @@ CREATE TABLE skylineprism.Contrast
     Modified TIMESTAMP,
     ModifiedBy USERID,
 
-    Name VARCHAR(500) NOT NULL,
+    Name TEXT NOT NULL,
     FeatureLevel VARCHAR(20),
     Design VARCHAR(50),
     TestMethod VARCHAR(50),
     Prior VARCHAR(100),
     Correction VARCHAR(50),
-    HitRule VARCHAR(500),
+    HitRule TEXT,
     -- Contents of quant_parameters.json.
     Parameters TEXT,
     -- The lines that start with # at the top of differential.csv.
@@ -128,16 +128,17 @@ CREATE TABLE skylineprism.Contrast
     TestedCount INT,
 
     CONSTRAINT PK_Contrast PRIMARY KEY (Id),
-    CONSTRAINT FK_Contrast_AnalysisRun FOREIGN KEY (AnalysisRunId) REFERENCES skylineprism.AnalysisRun (Id) ON DELETE CASCADE,
-    CONSTRAINT UQ_Contrast_AnalysisRun_Name UNIQUE (AnalysisRunId, Name)
+    CONSTRAINT FK_Contrast_AnalysisRun FOREIGN KEY (AnalysisRunId) REFERENCES skylineprism.AnalysisRun (Id) ON DELETE CASCADE
 );
+-- The name Skyline-PRISM gives a contrast does not include the feature level.
+CREATE UNIQUE INDEX UQ_Contrast_AnalysisRun_Name_FeatureLevel ON skylineprism.Contrast (AnalysisRunId, Name, COALESCE(FeatureLevel, ''));
 
 -- One row of differential.csv.
 CREATE TABLE skylineprism.DifferentialResult
 (
     Id SERIAL NOT NULL,
     ContrastId INT NOT NULL,
-    FeatureId VARCHAR(500) NOT NULL,
+    FeatureId TEXT NOT NULL,
     Label TEXT,
     Gene TEXT,
     Protein TEXT,
@@ -180,7 +181,7 @@ CREATE TABLE skylineprism.EnrichmentTerm
     Direction VARCHAR(20),
     Source VARCHAR(50),
     TermId VARCHAR(100),
-    TermName VARCHAR(500),
+    TermName TEXT,
     PValue DOUBLE PRECISION,
     FoldEnrichment DOUBLE PRECISION,
     IntersectionSize INT,

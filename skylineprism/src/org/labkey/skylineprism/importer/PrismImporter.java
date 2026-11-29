@@ -23,6 +23,8 @@ import org.labkey.api.collections.CaseInsensitiveHashMap;
 import org.labkey.api.data.Container;
 import org.labkey.api.data.DbSchema;
 import org.labkey.api.data.DbScope;
+import org.labkey.api.data.JdbcType;
+import org.labkey.api.data.Parameter;
 import org.labkey.api.data.SQLFragment;
 import org.labkey.api.data.SqlExecutor;
 import org.labkey.api.data.SqlSelector;
@@ -109,7 +111,7 @@ public class PrismImporter
         String publishId = panoramaFile == null ? null : PrismOutputParser.parsePublishId(Files.readString(panoramaFile));
 
         Path samplesFile = optionalFile(directory, SAMPLE_METADATA_CSV);
-        List<SampleInfo> samples = samplesFile == null ? List.of() : PrismOutputParser.parseSamples(newReader(samplesFile));
+        List<SampleInfo> samples = samplesFile == null ? null : PrismOutputParser.parseSamples(newReader(samplesFile));
 
         Path groupsFile = optionalFile(directory, PROTEIN_GROUPS_CSV);
         List<ProteinGroupInfo> groups = groupsFile == null ? List.of() : PrismOutputParser.parseProteinGroups(newReader(groupsFile));
@@ -132,6 +134,8 @@ public class PrismImporter
 
         try (DbScope.Transaction transaction = _schema.getScope().ensureTransaction())
         {
+            // Two jobs for the same directory would both find no AnalysisRun row and both insert one. The lock is held until the transaction ends.
+            new SqlExecutor(_schema).execute("SELECT pg_advisory_xact_lock(hashtext(?))", _container.getId() + "/" + filePath);
             int runId = saveRun(run, directory.getFileName().toString(), filePath, publishId);
             saveInputs(runId, run.sourceFiles());
             Map<String, Integer> sampleIds = saveSamples(runId, samples);
@@ -171,14 +175,16 @@ public class PrismImporter
             return runId;
         }
 
-        Timestamp savedDate = new SqlSelector(_schema, "SELECT ProcessingDate FROM " + table.getSelectName() + " WHERE Id = ?", runId)
-                .getObject(Timestamp.class);
-        if (!Objects.equals(toMillis(savedDate), toMillis(run.processingDate())))
+        // Compared as text, because a TIMESTAMP column does not keep the time zone of the value.
+        String savedParameters = new SqlSelector(_schema, "SELECT Parameters FROM " + table.getSelectName() + " WHERE Id = ?", runId)
+                .getObject(String.class);
+        String savedDate = savedParameters == null ? null : PrismOutputParser.parseParameters(savedParameters).processingDateText();
+        if (!Objects.equals(savedDate, run.processingDateText()))
         {
             int deleted = new SqlExecutor(_schema).execute("DELETE FROM " + SkylinePrismManager.getTableInfoContrast().getSelectName()
                     + " WHERE AnalysisRunId = ?", runId);
             _log.info("The processing date changed from {} to {}. Deleted {} contrasts of the earlier run.",
-                    savedDate, run.processingDate(), deleted);
+                    savedDate, run.processingDateText(), deleted);
         }
         Table.update(_user, table, row, runId);
         _log.info("Updated analysis run '{}' for {}", name, filePath);
@@ -204,12 +210,19 @@ public class PrismImporter
     }
 
     /**
-     * Makes the run's Sample rows match the file. A sample that is already saved keeps its row, so the SampleValue
-     * rows of the contrasts imported earlier still reference it.
+     * Makes the run's Sample rows match the file, or leaves them as saved when there is no file. A sample that is
+     * already saved keeps its row, so the SampleValue rows of the contrasts imported earlier still reference it.
+     * @param samples the rows of sample_metadata.csv, or null if the directory has no such file
      * @return the Id of each Sample row by Skyline-PRISM sample id
      */
-    private Map<String, Integer> saveSamples(int runId, List<SampleInfo> samples) throws SQLException
+    private Map<String, Integer> saveSamples(int runId, @Nullable List<SampleInfo> samples) throws SQLException
     {
+        if (samples == null)
+        {
+            Map<String, Integer> savedIds = selectSampleIds(runId);
+            _log.info("Kept the {} saved samples.", savedIds.size());
+            return savedIds;
+        }
         String table = SkylinePrismManager.getTableInfoSample().getSelectName();
         Map<String, Integer> savedIds = selectSampleIds(runId);
         List<List<Object>> inserts = new ArrayList<>();
@@ -220,12 +233,12 @@ public class PrismImporter
             if (id == null)
             {
                 inserts.add(Arrays.asList(runId, sample.prismSampleId(), sample.replicateName(), sample.sourceDocument(),
-                        sample.sampleType(), sample.batch(), sample.acquiredTime(), sample.runOrder()));
+                        sample.sampleType(), sample.batch(), timestamp(sample.acquiredTime()), integer(sample.runOrder())));
             }
             else
             {
                 updates.add(Arrays.asList(sample.replicateName(), sample.sourceDocument(), sample.sampleType(), sample.batch(),
-                        sample.acquiredTime(), sample.runOrder(), id));
+                        timestamp(sample.acquiredTime()), integer(sample.runOrder()), id));
             }
         }
         Table.batchExecute(_schema, "INSERT INTO " + table
@@ -269,7 +282,8 @@ public class PrismImporter
         {
             rows.add(Arrays.asList(runId, group.prismGroupId(), group.leadingProtein(), group.leadingAccession(), group.leadingGene(),
                     group.leadingName(), group.leadingDescription(), group.memberProteins(), group.subsumedProteins(),
-                    group.peptideCount(), group.uniquePeptideCount(), group.razorPeptideCount(), group.allMappedPeptideCount()));
+                    integer(group.peptideCount()), integer(group.uniquePeptideCount()), integer(group.razorPeptideCount()),
+                    integer(group.allMappedPeptideCount())));
         }
         Table.batchExecute(_schema, "INSERT INTO " + table
                 + " (AnalysisRunId, PrismGroupId, LeadingProtein, LeadingAccession, LeadingGene, LeadingName, LeadingDescription,"
@@ -282,16 +296,16 @@ public class PrismImporter
                               Path quantDirectory) throws IOException, SQLException
     {
         TableInfo table = SkylinePrismManager.getTableInfoContrast();
-        Integer savedId = selectContrastId(runId, contrast.name());
+        Integer savedId = selectContrastId(runId, contrast);
         if (savedId != null)
         {
             // The rows of the other tables that reference the contrast are deleted with it.
             new SqlExecutor(_schema).execute("DELETE FROM " + table.getSelectName() + " WHERE Id = ?", savedId);
-            _log.info("Replacing contrast '{}'", contrast.name());
+            _log.info("Replacing contrast '{}' (level {})", contrast.name(), contrast.featureLevel());
         }
         else
         {
-            _log.info("Adding contrast '{}'", contrast.name());
+            _log.info("Adding contrast '{}' (level {})", contrast.name(), contrast.featureLevel());
         }
 
         Map<String, Object> row = new CaseInsensitiveHashMap<>();
@@ -307,15 +321,16 @@ public class PrismImporter
         row.put("HeaderLines", String.join("\n", differential.headerLines()));
         row.put("TestedCount", differential.rows().size());
         Table.insert(_user, table, row);
-        int contrastId = Objects.requireNonNull(selectContrastId(runId, contrast.name()));
+        int contrastId = Objects.requireNonNull(selectContrastId(runId, contrast));
 
         String resultTable = SkylinePrismManager.getTableInfoDifferentialResult().getSelectName();
         List<List<Object>> results = new ArrayList<>();
         for (DifferentialInfo result : differential.rows())
         {
             results.add(Arrays.asList(contrastId, result.featureId(), result.label(), result.gene(), result.protein(),
-                    result.accession(), result.log2Fc(), result.fc(), result.aveExpr(), result.statistic(), result.pValue(),
-                    result.adjPValue(), result.meanA(), result.meanB()));
+                    result.accession(), number(result.log2Fc()), number(result.fc()), number(result.aveExpr()),
+                    number(result.statistic()), number(result.pValue()), number(result.adjPValue()), number(result.meanA()),
+                    number(result.meanB())));
         }
         Table.batchExecute(_schema, "INSERT INTO " + resultTable
                 + " (ContrastId, FeatureId, Label, Gene, Protein, Accession, Log2Fc, Fc, AveExpr, Statistic, PValue, AdjPValue, MeanA, MeanB)"
@@ -353,10 +368,12 @@ public class PrismImporter
         }
     }
 
-    private @Nullable Integer selectContrastId(int runId, String name)
+    /** A contrast is the same one when its name and its feature level match. The name does not include the level. */
+    private @Nullable Integer selectContrastId(int runId, ContrastInfo contrast)
     {
         return new SqlSelector(_schema, "SELECT Id FROM " + SkylinePrismManager.getTableInfoContrast().getSelectName()
-                + " WHERE AnalysisRunId = ? AND Name = ?", runId, name).getObject(Integer.class);
+                + " WHERE AnalysisRunId = ? AND Name = ? AND FeatureLevel IS NOT DISTINCT FROM ?",
+                runId, contrast.name(), contrast.featureLevel()).getObject(Integer.class);
     }
 
     /** Reads differential_values.csv, which has one row per feature and one column per sample, into one row per value. */
@@ -437,8 +454,8 @@ public class PrismImporter
         List<List<Object>> rows = new ArrayList<>();
         for (EnrichmentInfo term : terms)
         {
-            rows.add(Arrays.asList(contrastId, term.direction(), term.source(), term.termId(), term.termName(), term.pValue(),
-                    term.foldEnrichment(), term.intersectionSize(), term.genes()));
+            rows.add(Arrays.asList(contrastId, term.direction(), term.source(), term.termId(), term.termName(), number(term.pValue()),
+                    number(term.foldEnrichment()), integer(term.intersectionSize()), term.genes()));
         }
         Table.batchExecute(_schema, "INSERT INTO " + SkylinePrismManager.getTableInfoEnrichmentTerm().getSelectName()
                 + " (ContrastId, Direction, Source, TermId, TermName, PValue, FoldEnrichment, IntersectionSize, Genes)"
@@ -463,8 +480,21 @@ public class PrismImporter
         return Files.newBufferedReader(file, StandardCharsets.UTF_8);
     }
 
-    private static @Nullable Long toMillis(@Nullable Timestamp timestamp)
+    // Table.batchExecute binds a plain null as VARCHAR, which PostgreSQL rejects for a number or timestamp column.
+    // These wrap a null value with the column's type.
+
+    private static Object number(@Nullable Double value)
     {
-        return timestamp == null ? null : timestamp.getTime();
+        return value != null ? value : new Parameter.TypedValue(null, JdbcType.DOUBLE);
+    }
+
+    private static Object integer(@Nullable Integer value)
+    {
+        return value != null ? value : new Parameter.TypedValue(null, JdbcType.INTEGER);
+    }
+
+    private static Object timestamp(@Nullable Timestamp value)
+    {
+        return value != null ? value : new Parameter.TypedValue(null, JdbcType.TIMESTAMP);
     }
 }

@@ -44,11 +44,15 @@ import org.springframework.validation.BindException;
 import org.springframework.validation.Errors;
 import org.springframework.web.servlet.ModelAndView;
 
+import java.io.IOException;
+import java.nio.file.Path;
+
 public class SkylinePrismController extends SpringActionController
 {
     private static final DefaultActionResolver _actionResolver = new DefaultActionResolver(SkylinePrismController.class);
 
     private static final String PAGE_TITLE_RUNS = "Skyline-PRISM Analysis Runs";
+    private static final String NOT_A_SUBDIRECTORY = "The Skyline-PRISM output directory must be a subdirectory of the folder's file root.";
 
     public SkylinePrismController()
     {
@@ -178,14 +182,25 @@ public class SkylinePrismController extends SpringActionController
 
     private PrismImportJob queueImport(PipeRoot root, FileLike directory) throws PipelineValidationException
     {
-        String path = root.relativePath(directory);
-        if (path != null)
+        String path;
+        try
         {
-            path = StringUtils.strip(path.replace('\\', '/'), "/");
+            // The real path has the case of the directory on disk, so "prism-output" and "PRISM-Output" on Windows are one AnalysisRun.
+            Path rootPath = root.getRootNioPath().toRealPath();
+            Path directoryPath = directory.toNioPathForRead().toRealPath();
+            if (!directoryPath.startsWith(rootPath))
+            {
+                throw new PipelineValidationException(NOT_A_SUBDIRECTORY);
+            }
+            path = rootPath.relativize(directoryPath).toString().replace('\\', '/');
         }
-        if (StringUtils.isEmpty(path) || ".".equals(path))
+        catch (IOException e)
         {
-            throw new PipelineValidationException("The Skyline-PRISM output directory must be a subdirectory of the folder's file root.");
+            throw new PipelineValidationException("Could not read the directory " + directory.getName() + ". " + e.getMessage());
+        }
+        if (StringUtils.isEmpty(path))
+        {
+            throw new PipelineValidationException(NOT_A_SUBDIRECTORY);
         }
         PrismImportJob job = new PrismImportJob(getViewBackgroundInfo(), root, path);
         PipelineService.get().queueJob(job);

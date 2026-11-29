@@ -38,7 +38,7 @@ import java.util.Map;
 public class PrismCsvReader implements Closeable
 {
     private static final char COMMENT = '#';
-    private static final char BYTE_ORDER_MARK = '﻿';
+    private static final char BYTE_ORDER_MARK = '\uFEFF';
 
     private final BufferedReader _reader;
     private final List<String> _headerLines = new ArrayList<>();
@@ -238,7 +238,7 @@ public class PrismCsvReader implements Closeable
         @Test
         public void testEmptyValuesAndShortRows() throws IOException
         {
-            String csv = "﻿a,b,c\n1,,3\n\n4\n";
+            String csv = "\uFEFFa,b,c\n1,,3\n\n4\n";
             try (PrismCsvReader reader = new PrismCsvReader(new StringReader(csv)))
             {
                 assertEquals("The byte order mark should not be part of the first column name", List.of("a", "b", "c"), reader.getColumns());
