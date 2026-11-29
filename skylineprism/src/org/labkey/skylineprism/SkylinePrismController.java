@@ -17,9 +17,15 @@
 package org.labkey.skylineprism;
 
 import org.apache.commons.lang3.StringUtils;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
 import org.labkey.api.action.ApiResponse;
 import org.labkey.api.action.ApiSimpleResponse;
 import org.labkey.api.action.ApiUsageException;
+import org.labkey.api.action.ConfirmAction;
 import org.labkey.api.action.FormHandlerAction;
 import org.labkey.api.action.MutatingApiAction;
 import org.labkey.api.action.SimpleViewAction;
@@ -29,15 +35,30 @@ import org.labkey.api.pipeline.PipelineService;
 import org.labkey.api.pipeline.PipelineUrls;
 import org.labkey.api.pipeline.PipelineValidationException;
 import org.labkey.api.pipeline.browse.PipelinePathForm;
+import org.labkey.api.query.FieldKey;
 import org.labkey.api.query.QuerySettings;
 import org.labkey.api.query.QueryView;
 import org.labkey.api.security.RequiresPermission;
+import org.labkey.api.security.permissions.DeletePermission;
 import org.labkey.api.security.permissions.InsertPermission;
 import org.labkey.api.security.permissions.ReadPermission;
+import org.labkey.api.util.DOM.Renderable;
+import org.labkey.api.util.DateUtil;
+import org.labkey.api.util.PageFlowUtil;
+import org.labkey.api.util.URLHelper;
 import org.labkey.api.view.ActionURL;
+import org.labkey.api.view.HtmlView;
+import org.labkey.api.view.JspView;
 import org.labkey.api.view.NavTree;
 import org.labkey.api.view.NotFoundException;
+import org.labkey.api.view.VBox;
+import org.labkey.api.view.WebPartView;
+import org.labkey.skylineprism.SkylinePrismManager.SamplePoint;
+import org.labkey.skylineprism.SkylinePrismManager.SkylineProtein;
 import org.labkey.skylineprism.importer.PrismImporter;
+import org.labkey.skylineprism.model.PrismContrast;
+import org.labkey.skylineprism.model.PrismResult;
+import org.labkey.skylineprism.model.PrismRun;
 import org.labkey.skylineprism.pipeline.PrismImportJob;
 import org.labkey.vfs.FileLike;
 import org.springframework.validation.BindException;
@@ -46,6 +67,32 @@ import org.springframework.web.servlet.ModelAndView;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Date;
+import java.util.List;
+
+import static org.labkey.api.util.DOM.A;
+import static org.labkey.api.util.DOM.Attribute.href;
+import static org.labkey.api.util.DOM.Attribute.rel;
+import static org.labkey.api.util.DOM.Attribute.scope;
+import static org.labkey.api.util.DOM.Attribute.target;
+import static org.labkey.api.util.DOM.DETAILS;
+import static org.labkey.api.util.DOM.DIV;
+import static org.labkey.api.util.DOM.LI;
+import static org.labkey.api.util.DOM.P;
+import static org.labkey.api.util.DOM.PRE;
+import static org.labkey.api.util.DOM.SPAN;
+import static org.labkey.api.util.DOM.SUMMARY;
+import static org.labkey.api.util.DOM.TABLE;
+import static org.labkey.api.util.DOM.TBODY;
+import static org.labkey.api.util.DOM.TD;
+import static org.labkey.api.util.DOM.TH;
+import static org.labkey.api.util.DOM.THEAD;
+import static org.labkey.api.util.DOM.TR;
+import static org.labkey.api.util.DOM.UL;
+import static org.labkey.api.util.DOM.at;
+import static org.labkey.api.util.DOM.cl;
 
 public class SkylinePrismController extends SpringActionController
 {
@@ -53,6 +100,13 @@ public class SkylinePrismController extends SpringActionController
 
     private static final String PAGE_TITLE_RUNS = "Skyline-PRISM Analysis Runs";
     private static final String NOT_A_SUBDIRECTORY = "The Skyline-PRISM output directory must be a subdirectory of the folder's file root.";
+    private static final String PAGE_TITLE_DELETE_RUN = "Delete Skyline-PRISM Analysis Run";
+    private static final String QC_REPORT_HTML = "qc_report.html";
+    private static final String PARAM_ID = "id";
+    private static final String FIELDS_TABLE_CLASS = "lk-fields-table";
+    private static final String LABEL_CLASS = "labkey-form-label";
+    private static final FieldKey FIELD_ANALYSIS_RUN_ID = FieldKey.fromParts("AnalysisRunId");
+    private static final FieldKey FIELD_CONTRAST_ID = FieldKey.fromParts("ContrastId");
 
     public SkylinePrismController()
     {
@@ -76,6 +130,442 @@ public class SkylinePrismController extends SpringActionController
         public void addNavTrail(NavTree root)
         {
             root.addChild(PAGE_TITLE_RUNS);
+        }
+    }
+
+    public static class IdForm
+    {
+        private int _id;
+
+        public int getId()
+        {
+            return _id;
+        }
+
+        public void setId(int id)
+        {
+            _id = id;
+        }
+    }
+
+    /** One analysis run. Its information, processing parameters, contrasts and samples. */
+    @RequiresPermission(ReadPermission.class)
+    public class ShowRunAction extends SimpleViewAction<IdForm>
+    {
+        private PrismRun _run;
+
+        @Override
+        public ModelAndView getView(IdForm form, BindException errors)
+        {
+            _run = getRunOrThrow(form.getId());
+            SkylinePrismSchema schema = new SkylinePrismSchema(getUser(), getContainer());
+
+            List<Renderable> rows = new ArrayList<>();
+            rows.add(property("Directory", _run.filePath()));
+            rows.add(property("Skyline-PRISM version", _run.prismVersion()));
+            rows.add(property("Processing date", formatDate(_run.processingDate())));
+            rows.add(property("Host", _run.host()));
+            rows.add(property("Publish id", _run.publishId()));
+            rows.add(property("Samples", _run.sampleCount()));
+            rows.add(property("Peptides", _run.peptideCount()));
+            rows.add(property("Proteins", _run.proteinCount()));
+            rows.add(property("Protein groups", _run.proteinGroupCount()));
+            rows.add(property("Imported", formatDate(_run.created())));
+            URLHelper qcReportUrl = getQcReportUrl(_run);
+            if (qcReportUrl != null)
+            {
+                rows.add(TR(TH(at(scope, "row"), cl(LABEL_CLASS), "QC report"),
+                        TD(A(at(href, qcReportUrl, target, "_blank", rel, "noopener noreferrer"), QC_REPORT_HTML))));
+            }
+
+            VBox view = new VBox();
+            List<Renderable> buttons = new ArrayList<>();
+            if (getContainer().hasPermission(getUser(), DeletePermission.class))
+            {
+                buttons.add(PageFlowUtil.button("Delete Run").href(new ActionURL(DeleteRunAction.class, getContainer()).addParameter(PARAM_ID, _run.id())));
+            }
+            HtmlView runView = new HtmlView(DIV(TABLE(cl(FIELDS_TABLE_CLASS), rows), buttons.isEmpty() ? null : DIV(buttons)));
+            runView.setTitle("Analysis Run");
+            view.addView(runView);
+
+            QueryView contrasts = filteredQueryView(schema, SkylinePrismSchema.TABLE_CONTRAST, "Contrasts", FIELD_ANALYSIS_RUN_ID, _run.id(), errors);
+            contrasts.setTitle("Contrasts");
+            view.addView(contrasts);
+
+            HtmlView parametersView = new HtmlView(DETAILS(SUMMARY("Show the contents of " + PrismImporter.PARAMETERS_JSON),
+                    PRE(prettyJson(_run.parameters()))));
+            parametersView.setTitle("Processing Parameters");
+            view.addView(parametersView);
+
+            QueryView samples = filteredQueryView(schema, SkylinePrismSchema.TABLE_SAMPLE, "Samples", FIELD_ANALYSIS_RUN_ID, _run.id(), errors);
+            samples.setTitle("Samples");
+            view.addView(samples);
+            return view;
+        }
+
+        @Override
+        public void addNavTrail(NavTree root)
+        {
+            root.addChild(PAGE_TITLE_RUNS, new ActionURL(BeginAction.class, getContainer()));
+            root.addChild(_run != null ? _run.name() : "Analysis Run");
+        }
+    }
+
+    /** One contrast. Its parameters, a volcano plot, its results and its enrichment terms. */
+    @RequiresPermission(ReadPermission.class)
+    public class ShowContrastAction extends SimpleViewAction<IdForm>
+    {
+        private PrismRun _run;
+        private PrismContrast _contrast;
+
+        @Override
+        public ModelAndView getView(IdForm form, BindException errors)
+        {
+            _contrast = getContrastOrThrow(form.getId());
+            _run = getRunOrThrow(_contrast.analysisRunId());
+            SkylinePrismSchema schema = new SkylinePrismSchema(getUser(), getContainer());
+            ContrastDesign design = ContrastDesign.parse(_contrast.parameters());
+
+            HtmlView contrastView = new HtmlView(DIV(
+                    TABLE(cl(FIELDS_TABLE_CLASS),
+                            property("Analysis run", A(at(href, runUrl(_run.id())), _run.name())),
+                            property("Feature level", _contrast.featureLevel()),
+                            property("Design", _contrast.design()),
+                            property("Test", _contrast.testMethod()),
+                            property("Prior", _contrast.prior()),
+                            property("Correction", _contrast.correction()),
+                            property("Hit rule", _contrast.hitRule()),
+                            property("Features tested", _contrast.testedCount())),
+                    StringUtils.isBlank(_contrast.headerLines()) ? null : PRE(_contrast.headerLines()),
+                    DETAILS(SUMMARY("Show the contents of quant_parameters.json"), PRE(prettyJson(_contrast.parameters())))));
+            contrastView.setTitle(_contrast.name());
+            VBox view = new VBox(contrastView);
+
+            JspView<VolcanoPlotBean> plot = new JspView<>("/org/labkey/skylineprism/view/volcanoPlot.jsp",
+                    new VolcanoPlotBean(_contrast.id(), _contrast.name(), design.foldChangeLabel()));
+            plot.setTitle("Volcano Plot");
+            view.addView(plot);
+
+            QueryView results = filteredQueryView(schema, SkylinePrismSchema.TABLE_DIFFERENTIAL_RESULT, "Results", FIELD_CONTRAST_ID,
+                    _contrast.id(), errors);
+            results.setTitle("Results");
+            view.addView(results);
+
+            QueryView terms = filteredQueryView(schema, SkylinePrismSchema.TABLE_ENRICHMENT_TERM, "EnrichmentTerms", FIELD_CONTRAST_ID,
+                    _contrast.id(), errors);
+            terms.setTitle("Enrichment Terms");
+            view.addView(terms);
+            return view;
+        }
+
+        @Override
+        public void addNavTrail(NavTree root)
+        {
+            root.addChild(PAGE_TITLE_RUNS, new ActionURL(BeginAction.class, getContainer()));
+            if (_run != null)
+            {
+                root.addChild(_run.name(), runUrl(_run.id()));
+            }
+            root.addChild(_contrast != null ? _contrast.name() : "Contrast");
+        }
+    }
+
+    /**
+     * One feature in one contrast. Its result, links to the matching proteins in the folder's Skyline documents, its
+     * per-sample values grouped by the contrast's arms, and its results in the run's contrasts.
+     */
+    @RequiresPermission(ReadPermission.class)
+    public class ShowFeatureAction extends SimpleViewAction<IdForm>
+    {
+        private PrismRun _run;
+        private PrismContrast _contrast;
+        private PrismResult _result;
+
+        @Override
+        public ModelAndView getView(IdForm form, BindException errors)
+        {
+            _result = SkylinePrismManager.getResult(getContainer(), form.getId());
+            if (_result == null)
+            {
+                throw new NotFoundException("Could not find result " + form.getId() + " in this folder");
+            }
+            _contrast = getContrastOrThrow(_result.contrastId());
+            _run = getRunOrThrow(_contrast.analysisRunId());
+            SkylinePrismSchema schema = new SkylinePrismSchema(getUser(), getContainer());
+            ContrastDesign design = ContrastDesign.parse(_contrast.parameters());
+
+            List<String> accessions = _result.accession() == null ? List.of()
+                    : Arrays.stream(StringUtils.splitByWholeSeparator(_result.accession(), SkylinePrismManager.ACCESSION_SEPARATOR)).toList();
+            List<SkylineProtein> proteins = SkylinePrismManager.getSkylineProteins(getContainer(), _run.id(), accessions);
+            Renderable proteinLinks = accessions.isEmpty() ? SPAN("The result has no accession")
+                    : proteins.isEmpty() ? SPAN("No protein with this accession in the folder's Skyline documents")
+                    : UL(proteins.stream().map(p -> LI(A(at(href, new ActionURL(SkylinePrismSchema.TARGETEDMS_CONTROLLER, SkylinePrismSchema.TARGETEDMS_PROTEIN_ACTION, getContainer())
+                            .addParameter(PARAM_ID, p.peptideGroupId())), p.label()), " in " + p.fileName())));
+
+            HtmlView featureView = new HtmlView(TABLE(cl(FIELDS_TABLE_CLASS),
+                    property("Contrast", A(at(href, contrastUrl(_contrast.id())), _contrast.name())),
+                    property("Analysis run", A(at(href, runUrl(_run.id())), _run.name())),
+                    property("Feature id", _result.featureId()),
+                    property("Label", _result.label()),
+                    property("Gene", _result.gene()),
+                    property("Protein", _result.protein()),
+                    property("Accession", _result.accession()),
+                    property("Skyline protein", proteinLinks),
+                    property(design.foldChangeLabel(), _result.log2Fc()),
+                    property("Fold change", _result.fc()),
+                    property("Average expression", _result.aveExpr()),
+                    property("Statistic", _result.statistic()),
+                    property("P-value", _result.pValue()),
+                    property("Adjusted p-value", _result.adjPValue()),
+                    property("Mean A", _result.meanA()),
+                    property("Mean B", _result.meanB())));
+            featureView.setTitle(StringUtils.defaultIfBlank(_result.label(), _result.featureId()));
+            VBox view = new VBox(featureView);
+
+            List<SamplePoint> points = SkylinePrismManager.getSamplePoints(_result.id(), design.groupBy());
+            if (points.isEmpty())
+            {
+                HtmlView noValues = new HtmlView(DIV(design.isTrend()
+                        ? "Skyline-PRISM writes no per-sample values for a trend contrast."
+                        : "This contrast has no per-sample values. Skyline-PRISM writes them to differential_values.csv."));
+                noValues.setTitle("Per-Sample Values");
+                view.addView(noValues);
+            }
+            else
+            {
+                JSONArray json = new JSONArray();
+                points.forEach(p -> json.put(new JSONObject()
+                        .put("arm", design.armOf(p.groupValue()))
+                        .put("sample", p.replicateName())
+                        .put("value", p.value())));
+                JspView<AbundancePlotBean> plot = new JspView<>("/org/labkey/skylineprism/view/abundancePlot.jsp",
+                        new AbundancePlotBean(featureView.getTitle(), _contrast.name(), json, design.arms(), design.groupBy()));
+                HtmlView table = new HtmlView(DETAILS(SUMMARY("Show the per-sample values as a table"),
+                        TABLE(cl("labkey-data-region-legacy", "labkey-show-borders"),
+                                THEAD(TR(TH(at(scope, "col"), "Sample"), TH(at(scope, "col"), StringUtils.defaultString(design.groupBy(), "Arm")),
+                                        TH(at(scope, "col"), "Abundance"))),
+                                TBODY(points.stream().map(p -> TR(TD(p.replicateName()), TD(design.armOf(p.groupValue())),
+                                        TD(p.value() == null ? "" : String.valueOf(p.value()))))))));
+                VBox plotAndTable = new VBox(plot, table);
+                plotAndTable.setTitle("Per-Sample Values");
+                plotAndTable.setFrame(WebPartView.FrameType.PORTAL);
+                view.addView(plotAndTable);
+            }
+
+            QueryView otherContrasts = filteredQueryView(schema, SkylinePrismSchema.TABLE_DIFFERENTIAL_RESULT, "FeatureResults",
+                    FieldKey.fromParts(FIELD_CONTRAST_ID.getName(), FIELD_ANALYSIS_RUN_ID.getName()), _run.id(), errors);
+            otherContrasts.getSettings().getBaseFilter().addCondition(FieldKey.fromParts("FeatureId"), _result.featureId());
+            otherContrasts.setTitle("This Feature in the Run's Contrasts");
+            view.addView(otherContrasts);
+            return view;
+        }
+
+        @Override
+        public void addNavTrail(NavTree root)
+        {
+            root.addChild(PAGE_TITLE_RUNS, new ActionURL(BeginAction.class, getContainer()));
+            if (_run != null)
+            {
+                root.addChild(_run.name(), runUrl(_run.id()));
+            }
+            if (_contrast != null)
+            {
+                root.addChild(_contrast.name(), contrastUrl(_contrast.id()));
+            }
+            root.addChild(_result != null ? StringUtils.defaultIfBlank(_result.label(), _result.featureId()) : "Feature");
+        }
+    }
+
+    /** Deletes an analysis run and every row that belongs to it. The files in the file root are not touched. */
+    @RequiresPermission(DeletePermission.class)
+    public class DeleteRunAction extends ConfirmAction<IdForm>
+    {
+        private PrismRun _run;
+
+        @Override
+        public void validateCommand(IdForm form, Errors errors)
+        {
+            _run = getRunOrThrow(form.getId());
+        }
+
+        @Override
+        public ModelAndView getFailView(IdForm form, BindException errors)
+        {
+            setTitle(PAGE_TITLE_DELETE_RUN);
+            return super.getFailView(form, errors);
+        }
+
+        @Override
+        public ModelAndView getConfirmView(IdForm form, BindException errors)
+        {
+            setTitle(PAGE_TITLE_DELETE_RUN);
+            int contrastCount = SkylinePrismManager.getContrasts(_run.id()).size();
+            return new HtmlView(DIV(
+                    P("Delete the analysis run " + _run.name() + " and its " + contrastCount + (contrastCount == 1 ? " contrast?" : " contrasts?")),
+                    P("The files in " + _run.filePath() + " are not deleted. The run can be imported again from them.")));
+        }
+
+        @Override
+        public boolean handlePost(IdForm form, BindException errors)
+        {
+            SkylinePrismManager.deleteRun(getContainer(), _run.id());
+            return true;
+        }
+
+        @Override
+        public URLHelper getSuccessURL(IdForm form)
+        {
+            return new ActionURL(BeginAction.class, getContainer());
+        }
+    }
+
+    /** The bean of volcanoPlot.jsp. */
+    public record VolcanoPlotBean(int contrastId, String contrastName, String xLabel) {}
+
+    /** The bean of abundancePlot.jsp. Each point has the arm, the sample and the value. */
+    public record AbundancePlotBean(String featureName, String contrastName, JSONArray points, List<String> arms, String xLabel) {}
+
+    /**
+     * The design of a contrast from quant_parameters.json. Each arm is one or more values of the group_by annotation.
+     * The arms group the per-sample values and label the fold change.
+     */
+    record ContrastDesign(@Nullable String groupBy, @NotNull List<String> groupA, @NotNull List<String> groupB, @Nullable String trendOver)
+    {
+        static ContrastDesign parse(@Nullable String json)
+        {
+            JSONObject contrast = json == null ? null : new JSONObject(json).optJSONObject("contrast");
+            if (contrast == null)
+            {
+                return new ContrastDesign(null, List.of(), List.of(), null);
+            }
+            return new ContrastDesign(contrast.optString("group_by", null), strings(contrast.optJSONArray("group_a")),
+                    strings(contrast.optJSONArray("group_b")), contrast.optString("trend_over", null));
+        }
+
+        private static List<String> strings(@Nullable JSONArray array)
+        {
+            List<String> values = new ArrayList<>();
+            for (int i = 0; array != null && i < array.length(); i++)
+            {
+                values.add(array.optString(i, ""));
+            }
+            return values;
+        }
+
+        boolean isTrend()
+        {
+            return trendOver != null;
+        }
+
+        String foldChangeLabel()
+        {
+            if (isTrend())
+            {
+                return "log2 change across " + trendOver;
+            }
+            return groupA.isEmpty() ? "log2 fold change" : "log2 fold change, " + String.join(" + ", groupB) + " vs " + String.join(" + ", groupA);
+        }
+
+        /** Arm A first. */
+        List<String> arms()
+        {
+            return List.of(String.join(" + ", groupA), String.join(" + ", groupB));
+        }
+
+        String armOf(@Nullable String groupValue)
+        {
+            if (groupA.contains(groupValue))
+            {
+                return arms().get(0);
+            }
+            if (groupB.contains(groupValue))
+            {
+                return arms().get(1);
+            }
+            return StringUtils.defaultString(groupValue, "No " + groupBy);
+        }
+    }
+
+    private PrismRun getRunOrThrow(int runId)
+    {
+        PrismRun run = SkylinePrismManager.getRun(getContainer(), runId);
+        if (run == null)
+        {
+            throw new NotFoundException("Could not find analysis run " + runId + " in this folder");
+        }
+        return run;
+    }
+
+    private PrismContrast getContrastOrThrow(int contrastId)
+    {
+        PrismContrast contrast = SkylinePrismManager.getContrast(getContainer(), contrastId);
+        if (contrast == null)
+        {
+            throw new NotFoundException("Could not find contrast " + contrastId + " in this folder");
+        }
+        return contrast;
+    }
+
+    private ActionURL runUrl(int runId)
+    {
+        return new ActionURL(ShowRunAction.class, getContainer()).addParameter(PARAM_ID, runId);
+    }
+
+    private ActionURL contrastUrl(int contrastId)
+    {
+        return new ActionURL(ShowContrastAction.class, getContainer()).addParameter(PARAM_ID, contrastId);
+    }
+
+    /** A grid of a skylineprism table, filtered to the rows whose filterField has the value. */
+    private QueryView filteredQueryView(SkylinePrismSchema schema, String queryName, String dataRegionName, FieldKey filterField, Object value,
+                                        BindException errors)
+    {
+        QuerySettings settings = schema.getSettings(getViewContext(), dataRegionName, queryName);
+        settings.getBaseFilter().addCondition(filterField, value);
+        QueryView view = schema.createView(getViewContext(), settings, errors);
+        view.setShowDetailsColumn(false);
+        return view;
+    }
+
+    /** @return the URL of qc_report.html in the run's directory, or null if there is no such file */
+    private @Nullable URLHelper getQcReportUrl(PrismRun run)
+    {
+        PipeRoot root = PipelineService.get().findPipelineRoot(getContainer());
+        if (root == null)
+        {
+            return null;
+        }
+        FileLike report = root.resolvePathToFileLike(run.filePath() + "/" + QC_REPORT_HTML);
+        if (report == null || !report.isFile())
+        {
+            return null;
+        }
+        return new URLHelper(true).setPath(root.getWebdavURL().getPath() + PageFlowUtil.encodePath(run.filePath() + "/" + QC_REPORT_HTML));
+    }
+
+    private static Renderable property(String label, @Nullable Object value)
+    {
+        return TR(TH(at(scope, "row"), cl(LABEL_CLASS), label), TD(value instanceof Renderable r ? r : value == null ? "" : String.valueOf(value)));
+    }
+
+    private static String formatDate(@Nullable Date date)
+    {
+        return date == null ? "" : DateUtil.formatDateTime(date, "yyyy-MM-dd HH:mm");
+    }
+
+    private static String prettyJson(@Nullable String json)
+    {
+        if (json == null)
+        {
+            return "";
+        }
+        try
+        {
+            return new JSONObject(json).toString(2);
+        }
+        catch (JSONException e)
+        {
+            return json;
         }
     }
 

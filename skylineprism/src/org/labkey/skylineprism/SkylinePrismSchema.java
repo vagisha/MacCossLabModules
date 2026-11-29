@@ -21,12 +21,19 @@ import org.jetbrains.annotations.Nullable;
 import org.labkey.api.collections.CaseInsensitiveTreeSet;
 import org.labkey.api.data.Container;
 import org.labkey.api.data.ContainerFilter;
+import org.labkey.api.data.JdbcType;
+import org.labkey.api.data.SQLFragment;
 import org.labkey.api.data.TableInfo;
 import org.labkey.api.module.Module;
 import org.labkey.api.query.DefaultSchema;
+import org.labkey.api.query.DetailsURL;
+import org.labkey.api.query.ExprColumn;
+import org.labkey.api.query.FieldKey;
 import org.labkey.api.query.QuerySchema;
 import org.labkey.api.query.UserSchema;
 import org.labkey.api.security.User;
+import org.labkey.api.view.ActionURL;
+import org.springframework.web.servlet.mvc.Controller;
 import org.labkey.skylineprism.query.SkylinePrismTable;
 import org.labkey.skylineprism.query.SkylinePrismTable.ParentJoin;
 
@@ -52,6 +59,16 @@ public class SkylinePrismSchema extends UserSchema
     private static final String COL_SAMPLE_ID = "SampleId";
     private static final String COL_CONTRAST_ID = "ContrastId";
     private static final String COL_DIFFERENTIAL_RESULT_ID = "DifferentialResultId";
+    private static final String COL_ID = "Id";
+    private static final String COL_NAME = "Name";
+    private static final String COL_FEATURE_ID = "FeatureId";
+    public static final String COL_SKYLINE_PROTEIN = "SkylineProtein";
+    public static final String COL_SKYLINE_DOCUMENT = "SkylineDocument";
+    private static final String PARAM_ID = "id";
+
+    public static final String TARGETEDMS_CONTROLLER = "targetedms";
+    public static final String TARGETEDMS_PROTEIN_ACTION = "showProtein";
+    private static final String TARGETEDMS_DOCUMENT_ACTION = "showPrecursorList";
 
     private static final Set<String> TABLE_NAMES = new CaseInsensitiveTreeSet(List.of(
             TABLE_ANALYSIS_RUN, TABLE_ANALYSIS_INPUT, TABLE_SAMPLE, TABLE_SAMPLE_ANNOTATION, TABLE_PROTEIN_GROUP,
@@ -79,7 +96,9 @@ public class SkylinePrismSchema extends UserSchema
     {
         if (TABLE_ANALYSIS_RUN.equalsIgnoreCase(name))
         {
-            return new SkylinePrismTable(SkylinePrismManager.getTableInfoAnalysisRun(), this, cf, List.of());
+            SkylinePrismTable table = new SkylinePrismTable(SkylinePrismManager.getTableInfoAnalysisRun(), this, cf, List.of());
+            setDetailsURL(table, COL_NAME, SkylinePrismController.ShowRunAction.class);
+            return table;
         }
         if (TABLE_ANALYSIS_INPUT.equalsIgnoreCase(name))
         {
@@ -87,7 +106,11 @@ public class SkylinePrismSchema extends UserSchema
         }
         if (TABLE_SAMPLE.equalsIgnoreCase(name))
         {
-            return new SkylinePrismTable(SkylinePrismManager.getTableInfoSample(), this, cf, List.of(toAnalysisRun()));
+            SkylinePrismTable table = new SkylinePrismTable(SkylinePrismManager.getTableInfoSample(), this, cf, List.of(toAnalysisRun()));
+            addTargetedMSLink(table, COL_SKYLINE_DOCUMENT, "Skyline Document", TARGETEDMS_DOCUMENT_ACTION,
+                    SkylinePrismManager.skylineDocumentSql(ExprColumn.STR_TABLE_ALIAS, "Id"),
+                    SkylinePrismManager.skylineDocumentSql(ExprColumn.STR_TABLE_ALIAS, "FileName"));
+            return table;
         }
         if (TABLE_SAMPLE_ANNOTATION.equalsIgnoreCase(name))
         {
@@ -99,11 +122,19 @@ public class SkylinePrismSchema extends UserSchema
         }
         if (TABLE_CONTRAST.equalsIgnoreCase(name))
         {
-            return new SkylinePrismTable(SkylinePrismManager.getTableInfoContrast(), this, cf, List.of(toAnalysisRun()));
+            SkylinePrismTable table = new SkylinePrismTable(SkylinePrismManager.getTableInfoContrast(), this, cf, List.of(toAnalysisRun()));
+            setDetailsURL(table, COL_NAME, SkylinePrismController.ShowContrastAction.class);
+            return table;
         }
         if (TABLE_DIFFERENTIAL_RESULT.equalsIgnoreCase(name))
         {
-            return new SkylinePrismTable(SkylinePrismManager.getTableInfoDifferentialResult(), this, cf, List.of(toContrast(), toAnalysisRun()));
+            SkylinePrismTable table = new SkylinePrismTable(SkylinePrismManager.getTableInfoDifferentialResult(), this, cf,
+                    List.of(toContrast(), toAnalysisRun()));
+            setDetailsURL(table, COL_FEATURE_ID, SkylinePrismController.ShowFeatureAction.class);
+            addTargetedMSLink(table, COL_SKYLINE_PROTEIN, "Skyline Protein", TARGETEDMS_PROTEIN_ACTION,
+                    SkylinePrismManager.skylineProteinSql(ExprColumn.STR_TABLE_ALIAS, "Id"),
+                    SkylinePrismManager.skylineProteinSql(ExprColumn.STR_TABLE_ALIAS, "Label"));
+            return table;
         }
         if (TABLE_SAMPLE_VALUE.equalsIgnoreCase(name))
         {
@@ -121,6 +152,29 @@ public class SkylinePrismSchema extends UserSchema
     public @NotNull Set<String> getTableNames()
     {
         return TABLE_NAMES;
+    }
+
+    /** Links a column to an action of this module that takes the row's Id. */
+    private void setDetailsURL(SkylinePrismTable table, String column, Class<? extends Controller> action)
+    {
+        table.getMutableColumnOrThrow(column).setURL(new DetailsURL(new ActionURL(action, getContainer()), PARAM_ID, FieldKey.fromParts(COL_ID)));
+    }
+
+    /**
+     * Adds a column that links to a targetedms page. The link is resolved by query each time the table is displayed.
+     * A hidden column named name + "Id" holds the id of the targetedms row.
+     */
+    private void addTargetedMSLink(SkylinePrismTable table, String name, String label, String targetedMSAction, SQLFragment idSql,
+                                   SQLFragment displaySql)
+    {
+        ExprColumn idColumn = new ExprColumn(table, name + COL_ID, idSql, JdbcType.INTEGER);
+        idColumn.setHidden(true);
+        table.addColumn(idColumn);
+        ExprColumn displayColumn = new ExprColumn(table, name, displaySql, JdbcType.VARCHAR);
+        displayColumn.setLabel(label);
+        displayColumn.setURL(new DetailsURL(new ActionURL(TARGETEDMS_CONTROLLER, targetedMSAction, getContainer()), PARAM_ID,
+                FieldKey.fromParts(name + COL_ID)));
+        table.addColumn(displayColumn);
     }
 
     private static ParentJoin toAnalysisRun()

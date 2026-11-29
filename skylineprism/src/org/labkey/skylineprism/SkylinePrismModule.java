@@ -24,11 +24,14 @@ import org.labkey.api.module.ModuleContext;
 import org.labkey.api.pipeline.PipelineService;
 import org.labkey.api.view.WebPartFactory;
 import org.labkey.skylineprism.importer.PrismCsvReader;
+import org.labkey.skylineprism.importer.PrismImporter;
 import org.labkey.skylineprism.importer.PrismOutputParser;
 import org.labkey.skylineprism.pipeline.PrismPipelineProvider;
+import org.labkey.skylineprism.view.PrismRunsWebPart;
 
 import java.util.Collection;
 import java.util.Collections;
+import java.util.List;
 import java.util.Set;
 
 public class SkylinePrismModule extends DefaultModule
@@ -58,7 +61,7 @@ public class SkylinePrismModule extends DefaultModule
     @NotNull
     protected Collection<WebPartFactory> createWebPartFactories()
     {
-        return Collections.emptyList();
+        return List.of(new PrismRunsWebPart.Factory());
     }
 
     @Override
@@ -82,6 +85,12 @@ public class SkylinePrismModule extends DefaultModule
                 PrismCsvReader.TestCase.class,
                 PrismOutputParser.TestCase.class
         );
+    }
+
+    @Override
+    public @NotNull Set<Class<?>> getIntegrationTests()
+    {
+        return Set.of(PrismImporter.IntegrationTestCase.class);
     }
 
     @Override

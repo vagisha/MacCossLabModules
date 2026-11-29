@@ -19,8 +19,22 @@ package org.labkey.skylineprism.importer;
 import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.json.JSONObject;
+import org.junit.AfterClass;
+import org.junit.Assert;
+import org.junit.BeforeClass;
+import org.junit.Test;
 import org.labkey.api.collections.CaseInsensitiveHashMap;
 import org.labkey.api.data.Container;
+import org.labkey.api.data.ContainerManager;
+import org.labkey.api.data.TableSelector;
+import org.labkey.api.module.ModuleLoader;
+import org.labkey.api.util.FileUtil;
+import org.labkey.api.util.JunitUtil;
+import org.labkey.api.util.TestContext;
+import org.labkey.api.util.logging.LogHelper;
+import org.labkey.skylineprism.SkylinePrismModule;
+import org.labkey.skylineprism.SkylinePrismSchema;
 import org.labkey.api.data.DbSchema;
 import org.labkey.api.data.DbScope;
 import org.labkey.api.data.JdbcType;
@@ -46,6 +60,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.util.ArrayList;
@@ -54,6 +69,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.TreeMap;
 
 /**
  * Copies the results in a Skyline-PRISM output directory to the skylineprism tables, in one transaction.
@@ -496,5 +512,134 @@ public class PrismImporter
     private static Object timestamp(@Nullable Timestamp value)
     {
         return value != null ? value : new Parameter.TypedValue(null, JdbcType.TIMESTAMP);
+    }
+
+    /** Guards a second import of a directory and the folder filter of every skylineprism query table. */
+    public static class IntegrationTestCase extends Assert
+    {
+        private static final Logger LOG = LogHelper.getLogger(IntegrationTestCase.class, "Skyline-PRISM import test");
+        private static final String SAMPLE_DATA = "SkylinePrism/Cohort-Output";
+        private static final String TWO_GROUP_QUANT = "quant-Treated-vs-Control";
+        private static final String TREND_QUANT = "quant-trend-over-Week";
+        private static final String DIRECTORY = "Cohort-Output";
+
+        private static Container _folderA;
+        private static Container _folderB;
+        private static Path _tempDirectory;
+        private static Path _directory;
+
+        @BeforeClass
+        public static void setUp() throws IOException
+        {
+            User user = TestContext.get().getUser();
+            Container parent = JunitUtil.getTestContainer();
+            deleteFolders(parent, user);
+            _folderA = ContainerManager.ensureContainer(parent, "SkylinePrismImporterTestA", user);
+            _folderB = ContainerManager.ensureContainer(parent, "SkylinePrismImporterTestB", user);
+
+            Path sampleData = JunitUtil.getSampleData(ModuleLoader.getInstance().getModule(SkylinePrismModule.class), SAMPLE_DATA).toPath();
+            _tempDirectory = FileUtil.createTempDirectory("skylineprism");
+            _directory = Files.createDirectory(_tempDirectory.resolve(DIRECTORY));
+            for (String file : List.of(PARAMETERS_JSON, SAMPLE_METADATA_CSV, PROTEIN_GROUPS_CSV))
+            {
+                Files.copy(sampleData.resolve(file), _directory.resolve(file));
+            }
+            Files.createDirectory(_directory.resolve(QUANT_DIRECTORY));
+            copyQuant(sampleData.resolve(TWO_GROUP_QUANT));
+        }
+
+        @AfterClass
+        public static void tearDown() throws IOException
+        {
+            deleteFolders(JunitUtil.getTestContainer(), TestContext.get().getUser());
+            if (_tempDirectory != null)
+            {
+                FileUtil.deleteDir(_tempDirectory);
+            }
+        }
+
+        @Test
+        public void testReimportAndFolderFilter() throws Exception
+        {
+            Path sampleData = JunitUtil.getSampleData(ModuleLoader.getInstance().getModule(SkylinePrismModule.class), SAMPLE_DATA).toPath();
+
+            importInto(_folderA);
+            Map<String, Long> countsA = counts(_folderA);
+            assertEquals("A folder with no import should have no rows in any table", 0L,
+                    counts(_folderB).values().stream().mapToLong(Long::longValue).sum());
+            assertEquals("The import should add 1 analysis run", Long.valueOf(1), countsA.get(SkylinePrismSchema.TABLE_ANALYSIS_RUN));
+            assertEquals("The import should add a sample for each row of sample_metadata.csv", Long.valueOf(192), countsA.get(SkylinePrismSchema.TABLE_SAMPLE));
+            assertEquals("The import should add 1 contrast", Long.valueOf(1), countsA.get(SkylinePrismSchema.TABLE_CONTRAST));
+            assertEquals("The import should add a result for each row of differential.csv", Long.valueOf(51), countsA.get(SkylinePrismSchema.TABLE_DIFFERENTIAL_RESULT));
+            assertEquals("Each of the 51 features should have a value for each of the 160 samples in the contrast",
+                    Long.valueOf(51 * 160), countsA.get(SkylinePrismSchema.TABLE_SAMPLE_VALUE));
+
+            importInto(_folderB);
+            assertEquals("A second folder should see only its own rows, the same number as the first", countsA, counts(_folderB));
+            assertEquals("An import into the second folder should not change the first", countsA, counts(_folderA));
+
+            copyQuant(sampleData.resolve(TREND_QUANT));
+            importInto(_folderA);
+            Map<String, Long> afterTrend = counts(_folderA);
+            assertEquals("A new contrast should be added next to the first one", Long.valueOf(2), afterTrend.get(SkylinePrismSchema.TABLE_CONTRAST));
+            assertEquals("The trend contrast should add 51 more results", Long.valueOf(102), afterTrend.get(SkylinePrismSchema.TABLE_DIFFERENTIAL_RESULT));
+            assertEquals("The differential_values.csv left by the two-group contrast should not be imported for the trend",
+                    countsA.get(SkylinePrismSchema.TABLE_SAMPLE_VALUE), afterTrend.get(SkylinePrismSchema.TABLE_SAMPLE_VALUE));
+
+            importInto(_folderA);
+            assertEquals("Importing the same contrast again should replace it", afterTrend, counts(_folderA));
+
+            Path parameters = _directory.resolve(PARAMETERS_JSON);
+            JSONObject json = new JSONObject(Files.readString(parameters));
+            json.put("processing_date", "2030-01-01T00:00:00Z");
+            Files.writeString(parameters, json.toString());
+            importInto(_folderA);
+            Map<String, Long> afterRerun = counts(_folderA);
+            assertEquals("A changed processing_date should leave only the contrast that is in quant",
+                    Long.valueOf(1), afterRerun.get(SkylinePrismSchema.TABLE_CONTRAST));
+            assertEquals("The per-sample values of the deleted two-group contrast should be gone", Long.valueOf(0),
+                    afterRerun.get(SkylinePrismSchema.TABLE_SAMPLE_VALUE));
+            assertEquals("The samples should be kept", countsA.get(SkylinePrismSchema.TABLE_SAMPLE), afterRerun.get(SkylinePrismSchema.TABLE_SAMPLE));
+            assertEquals("The other folder should not change", countsA, counts(_folderB));
+        }
+
+        private static void copyQuant(Path quantSource) throws IOException
+        {
+            try (var files = Files.list(quantSource))
+            {
+                for (Path file : files.toList())
+                {
+                    Files.copy(file, _directory.resolve(QUANT_DIRECTORY).resolve(file.getFileName()), StandardCopyOption.REPLACE_EXISTING);
+                }
+            }
+        }
+
+        private static void importInto(Container container) throws IOException, SQLException
+        {
+            new PrismImporter(container, TestContext.get().getUser(), LOG).importDirectory(_directory, DIRECTORY);
+        }
+
+        /** @return the number of rows of each skylineprism query table that the folder sees */
+        private static Map<String, Long> counts(Container container)
+        {
+            SkylinePrismSchema schema = new SkylinePrismSchema(TestContext.get().getUser(), container);
+            Map<String, Long> counts = new TreeMap<>();
+            for (String table : schema.getTableNames())
+            {
+                counts.put(table, new TableSelector(Objects.requireNonNull(schema.getTable(table, null))).getRowCount());
+            }
+            return counts;
+        }
+
+        private static void deleteFolders(Container parent, User user)
+        {
+            for (Container child : parent.getChildren())
+            {
+                if (child.getName().startsWith("SkylinePrismImporterTest"))
+                {
+                    ContainerManager.delete(child, user);
+                }
+            }
+        }
     }
 }
