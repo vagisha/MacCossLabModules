@@ -175,7 +175,7 @@ public class SkylinePrismSchema extends UserSchema
     private void addTargetedMSLink(SkylinePrismTable table, String name, String label, String targetedMSAction, SQLFragment idSql,
                                    SQLFragment displaySql)
     {
-        ExprColumn idColumn = new ExprColumn(table, name + COL_ID, idSql, JdbcType.INTEGER);
+        ExprColumn idColumn = new ExprColumn(table, name + COL_ID, idSql, JdbcType.BIGINT);
         idColumn.setHidden(true);
         table.addColumn(idColumn);
         ExprColumn displayColumn = new ExprColumn(table, name, displaySql, JdbcType.VARCHAR);

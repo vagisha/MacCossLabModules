@@ -70,7 +70,9 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 import static org.labkey.api.util.DOM.A;
 import static org.labkey.api.util.DOM.Attribute.href;
@@ -334,12 +336,15 @@ public class SkylinePrismController extends SpringActionController
             else
             {
                 JSONArray json = new JSONArray();
-                points.forEach(p -> json.put(new JSONObject()
-                        .put("arm", design.armOf(p.groupValue()))
-                        .put("sample", p.replicateName())
-                        .put("value", p.value())));
+                // A sample in neither arm gets an arm of its own, so the plot and the table below show the same samples.
+                Set<String> arms = new LinkedHashSet<>(design.arms());
+                points.forEach(p -> {
+                    String arm = design.armOf(p.groupValue());
+                    arms.add(arm);
+                    json.put(new JSONObject().put("arm", arm).put("sample", p.replicateName()).put("value", p.value()));
+                });
                 JspView<AbundancePlotBean> plot = new JspView<>("/org/labkey/skylineprism/view/abundancePlot.jsp",
-                        new AbundancePlotBean(featureView.getTitle(), _contrast.name(), json, design.arms(), design.groupBy()));
+                        new AbundancePlotBean(featureView.getTitle(), _contrast.name(), json, List.copyOf(arms), design.groupBy()));
                 HtmlView table = new HtmlView(DETAILS(SUMMARY("Show the per-sample values as a table"),
                         TABLE(cl("labkey-data-region-legacy", "labkey-show-borders"),
                                 THEAD(TR(TH(at(scope, "col"), "Sample"), TH(at(scope, "col"), StringUtils.defaultString(design.groupBy(), "Arm")),
@@ -472,8 +477,13 @@ public class SkylinePrismController extends SpringActionController
             return List.of(String.join(" + ", groupA), String.join(" + ", groupB));
         }
 
+        /** The arm of a sample with this value of group_by, or a label of its own for a sample in neither arm. */
         String armOf(@Nullable String groupValue)
         {
+            if (groupValue == null)
+            {
+                return groupBy == null ? "Not in an arm" : "No " + groupBy;
+            }
             if (groupA.contains(groupValue))
             {
                 return arms().get(0);
@@ -482,7 +492,7 @@ public class SkylinePrismController extends SpringActionController
             {
                 return arms().get(1);
             }
-            return StringUtils.defaultString(groupValue, "No " + groupBy);
+            return groupValue;
         }
     }
 
@@ -540,7 +550,7 @@ public class SkylinePrismController extends SpringActionController
         {
             return null;
         }
-        return new URLHelper(true).setPath(root.getWebdavURL().getPath() + PageFlowUtil.encodePath(run.filePath() + "/" + QC_REPORT_HTML));
+        return new URLHelper(true).setPath(root.getWebdavURL().getPath() + run.filePath() + "/" + QC_REPORT_HTML);
     }
 
     private static Renderable property(String label, @Nullable Object value)
@@ -672,28 +682,37 @@ public class SkylinePrismController extends SpringActionController
 
     private PrismImportJob queueImport(PipeRoot root, FileLike directory) throws PipelineValidationException
     {
-        String path;
-        try
+        String path = realRelativePath(root, directory);
+        if (path == null)
         {
-            // The real path has the case of the directory on disk, so "prism-output" and "PRISM-Output" on Windows are one AnalysisRun.
-            Path rootPath = root.getRootNioPath().toRealPath();
-            Path directoryPath = directory.toNioPathForRead().toRealPath();
-            if (!directoryPath.startsWith(rootPath))
-            {
-                throw new PipelineValidationException(NOT_A_SUBDIRECTORY);
-            }
-            path = rootPath.relativize(directoryPath).toString().replace('\\', '/');
+            path = root.relativePath(directory);
+            path = path == null ? null : StringUtils.strip(path.replace('\\', '/'), "/");
         }
-        catch (IOException e)
-        {
-            throw new PipelineValidationException("Could not read the directory " + directory.getName() + ". " + e.getMessage());
-        }
-        if (StringUtils.isEmpty(path))
+        if (StringUtils.isEmpty(path) || ".".equals(path))
         {
             throw new PipelineValidationException(NOT_A_SUBDIRECTORY);
         }
         PrismImportJob job = new PrismImportJob(getViewBackgroundInfo(), root, path);
         PipelineService.get().queueJob(job);
         return job;
+    }
+
+    /**
+     * @return the directory's path relative to the file root with the case of the names on disk, so "prism-output" and
+     * "PRISM-Output" on Windows are one AnalysisRun. Null when the real path is not under the real root, as through a
+     * junction, or when the file root is not on a local disk.
+     */
+    private static @Nullable String realRelativePath(PipeRoot root, FileLike directory)
+    {
+        try
+        {
+            Path rootPath = root.getRootNioPath().toRealPath();
+            Path directoryPath = directory.toNioPathForRead().toRealPath();
+            return directoryPath.startsWith(rootPath) ? rootPath.relativize(directoryPath).toString().replace('\\', '/') : null;
+        }
+        catch (IOException | UnsupportedOperationException e)
+        {
+            return null;
+        }
     }
 }

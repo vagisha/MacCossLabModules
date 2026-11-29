@@ -171,7 +171,7 @@ public class SkylinePrismManager
     }
 
     /** A targetedms peptide group whose protein accession matches a feature. */
-    public record SkylineProtein(int peptideGroupId, String label, String fileName) {}
+    public record SkylineProtein(long peptideGroupId, String label, String fileName) {}
 
     /**
      * @return the peptide groups in the folder's Skyline documents that have a protein with one of the accessions,
