@@ -1,0 +1,282 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+
+ * Copyright (c) 2026 LabKey Corporation
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+
+ -->
+<tables xsi:schemaLocation="http://labkey.org/data/xml ..\..\..\..\schemas\tableInfo.xsd"
+        xmlns="http://labkey.org/data/xml" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+    <table tableName="AnalysisRun" tableDbType="TABLE">
+        <description>A Skyline-PRISM output directory in the folder's file root.</description>
+        <titleColumn>Name</titleColumn>
+        <columns>
+            <column columnName="Id"/>
+            <column columnName="Container"/>
+            <column columnName="Created"/>
+            <column columnName="CreatedBy"/>
+            <column columnName="Modified"/>
+            <column columnName="ModifiedBy"/>
+            <column columnName="Name"/>
+            <column columnName="FilePath">
+                <description>Path of the output directory, relative to the folder's file root.</description>
+            </column>
+            <column columnName="PublishId">
+                <description>The publish_id in panorama.json. Empty for a directory that was never published.</description>
+            </column>
+            <column columnName="PrismVersion">
+                <columnTitle>PRISM Version</columnTitle>
+            </column>
+            <column columnName="ProcessingDate"/>
+            <column columnName="Host"/>
+            <column columnName="Parameters">
+                <description>Contents of parameters.json.</description>
+                <isHidden>true</isHidden>
+            </column>
+            <column columnName="SampleCount">
+                <columnTitle>Samples</columnTitle>
+            </column>
+            <column columnName="PeptideCount">
+                <columnTitle>Peptides</columnTitle>
+            </column>
+            <column columnName="ProteinCount">
+                <columnTitle>Proteins</columnTitle>
+            </column>
+            <column columnName="ProteinGroupCount">
+                <columnTitle>Protein Groups</columnTitle>
+            </column>
+        </columns>
+    </table>
+    <table tableName="AnalysisInput" tableDbType="TABLE">
+        <description>A report that an analysis run was computed from.</description>
+        <titleColumn>DocumentName</titleColumn>
+        <columns>
+            <column columnName="Id"/>
+            <column columnName="AnalysisRunId">
+                <fk>
+                    <fkColumnName>Id</fkColumnName>
+                    <fkDbSchema>skylineprism</fkDbSchema>
+                    <fkTable>AnalysisRun</fkTable>
+                </fk>
+            </column>
+            <column columnName="SourceFile"/>
+            <column columnName="DocumentName">
+                <description>File name of the source file without its extension. Matches the Skyline document's file name.</description>
+            </column>
+        </columns>
+    </table>
+    <table tableName="Sample" tableDbType="TABLE">
+        <description>A sample in an analysis run. One row of sample_metadata.csv.</description>
+        <titleColumn>ReplicateName</titleColumn>
+        <columns>
+            <column columnName="Id"/>
+            <column columnName="AnalysisRunId">
+                <fk>
+                    <fkColumnName>Id</fkColumnName>
+                    <fkDbSchema>skylineprism</fkDbSchema>
+                    <fkTable>AnalysisRun</fkTable>
+                </fk>
+            </column>
+            <column columnName="PrismSampleId">
+                <columnTitle>PRISM Sample Id</columnTitle>
+                <description>The sample_id in sample_metadata.csv.</description>
+            </column>
+            <column columnName="ReplicateName"/>
+            <column columnName="SourceDocument"/>
+            <column columnName="SampleType"/>
+            <column columnName="Batch"/>
+            <column columnName="AcquiredTime"/>
+            <column columnName="RunOrder"/>
+        </columns>
+    </table>
+    <table tableName="SampleAnnotation" tableDbType="TABLE">
+        <description>A replicate annotation of a sample.</description>
+        <columns>
+            <column columnName="Id"/>
+            <column columnName="SampleId">
+                <fk>
+                    <fkColumnName>Id</fkColumnName>
+                    <fkDbSchema>skylineprism</fkDbSchema>
+                    <fkTable>Sample</fkTable>
+                </fk>
+            </column>
+            <column columnName="Name"/>
+            <column columnName="Value"/>
+        </columns>
+    </table>
+    <table tableName="ProteinGroup" tableDbType="TABLE">
+        <description>A protein group in an analysis run. One row of protein_groups.csv.</description>
+        <titleColumn>PrismGroupId</titleColumn>
+        <columns>
+            <column columnName="Id"/>
+            <column columnName="AnalysisRunId">
+                <fk>
+                    <fkColumnName>Id</fkColumnName>
+                    <fkDbSchema>skylineprism</fkDbSchema>
+                    <fkTable>AnalysisRun</fkTable>
+                </fk>
+            </column>
+            <column columnName="PrismGroupId">
+                <columnTitle>Group Id</columnTitle>
+            </column>
+            <column columnName="LeadingProtein"/>
+            <column columnName="LeadingAccession"/>
+            <column columnName="LeadingGene"/>
+            <column columnName="LeadingName"/>
+            <column columnName="LeadingDescription"/>
+            <column columnName="MemberProteins"/>
+            <column columnName="SubsumedProteins"/>
+            <column columnName="PeptideCount">
+                <columnTitle>Peptides</columnTitle>
+            </column>
+            <column columnName="UniquePeptideCount">
+                <columnTitle>Unique Peptides</columnTitle>
+            </column>
+            <column columnName="RazorPeptideCount">
+                <columnTitle>Razor Peptides</columnTitle>
+            </column>
+            <column columnName="AllMappedPeptideCount">
+                <columnTitle>All Mapped Peptides</columnTitle>
+            </column>
+        </columns>
+    </table>
+    <table tableName="Contrast" tableDbType="TABLE">
+        <description>A differential analysis of an analysis run.</description>
+        <titleColumn>Name</titleColumn>
+        <columns>
+            <column columnName="Id"/>
+            <column columnName="AnalysisRunId">
+                <fk>
+                    <fkColumnName>Id</fkColumnName>
+                    <fkDbSchema>skylineprism</fkDbSchema>
+                    <fkTable>AnalysisRun</fkTable>
+                </fk>
+            </column>
+            <column columnName="Created"/>
+            <column columnName="CreatedBy"/>
+            <column columnName="Modified"/>
+            <column columnName="ModifiedBy"/>
+            <column columnName="Name"/>
+            <column columnName="FeatureLevel">
+                <columnTitle>Level</columnTitle>
+            </column>
+            <column columnName="Design"/>
+            <column columnName="TestMethod">
+                <columnTitle>Test</columnTitle>
+            </column>
+            <column columnName="Prior"/>
+            <column columnName="Correction"/>
+            <column columnName="HitRule">
+                <description>The rule Skyline-PRISM used to call a result significant.</description>
+            </column>
+            <column columnName="Parameters">
+                <description>Contents of quant_parameters.json.</description>
+                <isHidden>true</isHidden>
+            </column>
+            <column columnName="HeaderLines">
+                <description>The lines that start with # at the top of differential.csv.</description>
+                <isHidden>true</isHidden>
+            </column>
+            <column columnName="TestedCount">
+                <columnTitle>Tested</columnTitle>
+            </column>
+        </columns>
+    </table>
+    <table tableName="DifferentialResult" tableDbType="TABLE">
+        <description>The result for one feature in a contrast. One row of differential.csv.</description>
+        <titleColumn>Label</titleColumn>
+        <columns>
+            <column columnName="Id"/>
+            <column columnName="ContrastId">
+                <fk>
+                    <fkColumnName>Id</fkColumnName>
+                    <fkDbSchema>skylineprism</fkDbSchema>
+                    <fkTable>Contrast</fkTable>
+                </fk>
+            </column>
+            <column columnName="FeatureId"/>
+            <column columnName="Label"/>
+            <column columnName="Gene"/>
+            <column columnName="Protein"/>
+            <column columnName="Accession"/>
+            <column columnName="Log2Fc">
+                <columnTitle>Log2 Fold Change</columnTitle>
+            </column>
+            <column columnName="Fc">
+                <columnTitle>Fold Change</columnTitle>
+            </column>
+            <column columnName="AveExpr">
+                <columnTitle>Average Expression</columnTitle>
+            </column>
+            <column columnName="Statistic"/>
+            <column columnName="PValue">
+                <columnTitle>P Value</columnTitle>
+            </column>
+            <column columnName="AdjPValue">
+                <columnTitle>Adjusted P Value</columnTitle>
+            </column>
+            <column columnName="MeanA">
+                <columnTitle>Mean A</columnTitle>
+            </column>
+            <column columnName="MeanB">
+                <columnTitle>Mean B</columnTitle>
+            </column>
+        </columns>
+    </table>
+    <table tableName="SampleValue" tableDbType="TABLE">
+        <description>The abundance of one feature in one sample, on the linear scale. One cell of differential_values.csv.</description>
+        <columns>
+            <column columnName="Id"/>
+            <column columnName="DifferentialResultId">
+                <fk>
+                    <fkColumnName>Id</fkColumnName>
+                    <fkDbSchema>skylineprism</fkDbSchema>
+                    <fkTable>DifferentialResult</fkTable>
+                </fk>
+            </column>
+            <column columnName="SampleId">
+                <fk>
+                    <fkColumnName>Id</fkColumnName>
+                    <fkDbSchema>skylineprism</fkDbSchema>
+                    <fkTable>Sample</fkTable>
+                </fk>
+            </column>
+            <column columnName="Value"/>
+        </columns>
+    </table>
+    <table tableName="EnrichmentTerm" tableDbType="TABLE">
+        <description>An enriched term in a contrast. One row of enrichment_terms.csv.</description>
+        <titleColumn>TermName</titleColumn>
+        <columns>
+            <column columnName="Id"/>
+            <column columnName="ContrastId">
+                <fk>
+                    <fkColumnName>Id</fkColumnName>
+                    <fkDbSchema>skylineprism</fkDbSchema>
+                    <fkTable>Contrast</fkTable>
+                </fk>
+            </column>
+            <column columnName="Direction"/>
+            <column columnName="Source"/>
+            <column columnName="TermId"/>
+            <column columnName="TermName"/>
+            <column columnName="PValue">
+                <columnTitle>P Value</columnTitle>
+            </column>
+            <column columnName="FoldEnrichment"/>
+            <column columnName="IntersectionSize"/>
+            <column columnName="Genes"/>
+        </columns>
+    </table>
+</tables>
