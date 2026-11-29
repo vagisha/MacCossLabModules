@@ -162,14 +162,16 @@ public class SkylinePrismSchema extends UserSchema
         setDetailsURL(table, column, action, COL_ID);
     }
 
-    /** Links a column to an action of this module that takes the value of idColumn. */
+    /** Links a column to an action of this module, in the row's folder, that takes the value of idColumn. */
     private void setDetailsURL(SkylinePrismTable table, String column, Class<? extends Controller> action, String idColumn)
     {
-        table.getMutableColumnOrThrow(column).setURL(new DetailsURL(new ActionURL(action, getContainer()), PARAM_ID, FieldKey.fromParts(idColumn)));
+        DetailsURL url = new DetailsURL(new ActionURL(action, getContainer()), PARAM_ID, FieldKey.fromParts(idColumn));
+        url.setContainerContext(table.getContainerContext());
+        table.getMutableColumnOrThrow(column).setURL(url);
     }
 
     /**
-     * Adds a column that links to a targetedms page. The link is resolved by query each time the table is displayed.
+     * Adds a column that links to a targetedms page in the row's folder. The link is resolved by query each time the table is displayed.
      * A hidden column named name + "Id" holds the id of the targetedms row.
      */
     private void addTargetedMSLink(SkylinePrismTable table, String name, String label, String targetedMSAction, SQLFragment idSql,
@@ -180,8 +182,10 @@ public class SkylinePrismSchema extends UserSchema
         table.addColumn(idColumn);
         ExprColumn displayColumn = new ExprColumn(table, name, displaySql, JdbcType.VARCHAR);
         displayColumn.setLabel(label);
-        displayColumn.setURL(new DetailsURL(new ActionURL(TARGETEDMS_CONTROLLER, targetedMSAction, getContainer()), PARAM_ID,
-                FieldKey.fromParts(name + COL_ID)));
+        DetailsURL url = new DetailsURL(new ActionURL(TARGETEDMS_CONTROLLER, targetedMSAction, getContainer()), PARAM_ID,
+                FieldKey.fromParts(name + COL_ID));
+        url.setContainerContext(table.getContainerContext());
+        displayColumn.setURL(url);
         table.addColumn(displayColumn);
     }
 
