@@ -6,7 +6,8 @@
 /**
  * Plots of the results that Skyline-PRISM computed. The values are the imported values. The display changes are the
  * -log10 of the adjusted p-value on the volcano plot's y-axis, the log scale of the abundance plot's y-axis, 4-digit
- * rounding in the hover text, and leaving out points that a log axis cannot place.
+ * rounding in the hover text, and leaving out points that a log axis cannot place. The volcano plot colors a result as a
+ * hit with the rule and the thresholds that Skyline-PRISM was run with.
  */
 if (!LABKEY.skylineprism) {
     LABKEY.skylineprism = {};
@@ -42,19 +43,237 @@ if (!LABKEY.skylineprism) {
         return Math.abs(value) < 0.001 && value !== 0 ? value.toExponential(3) : value.toPrecision(4);
     }
 
+    // The colors, the guides, the p-value floor, the headroom, the proportions and the labeled hits follow the volcano
+    // plot of Skyline-PRISM's quant report.
+    const UP_COLOR = '#d62728';
+    const DOWN_COLOR = '#1f77b4';
+    const NO_DIRECTION_COLOR = '#3a3a3a';
+    const OTHER_COLOR = '#b8c4d0';
+    const POINT_COLOR = '#3366cc';
+    const GUIDE_COLOR = '#7f7f7f';
+    const MIN_P_VALUE = 1e-300;
+    const HEADROOM = 0.12;
+    // The fraction of the data range left free at each end of an axis.
+    const X_PADDING = 0.05;
+    const Y_PADDING = 0.075;
+    // Skyline-PRISM draws the plot as an image of 1100 x 780 pixels. The sizes below are for that width and are
+    // scaled to the width of the plot, so the labels take the same share of the plot and the same hits are labeled.
+    const REFERENCE_WIDTH = 1100;
+    const REFERENCE_HEIGHT = 780;
+    const OTHER_RADIUS = 4.5;
+    const HIT_RADIUS = 7;
+    const TICK_FONT_SIZE = 20;
+    const AXIS_LABEL_FONT_SIZE = 26;
+    const TITLE_FONT_SIZE = 26;
+    // Room for the title above the plot area and for the tick labels and the axis labels beside it.
+    const VOLCANO_MARGINS = {top: 60, right: 25, bottom: 100, left: 115};
+    const X_LABEL_OFFSET = 75;
+    const Y_LABEL_OFFSET = 75;
+    const TITLE_OFFSET = 35;
+
+    const LABELED_HITS = 10;
+    const LABEL_CANDIDATES_PER_LABEL = 5;
+    const LABEL_FONT_SIZE = 20;
+    const LABEL_GAP = 4;
+    const LABEL_OWNERSHIP_MARGIN = 1.2;
+    // Where a label is put relative to its point, in the order the places are tried.
+    const LABEL_SIDES = ['above', 'aboveRight', 'aboveLeft', 'below', 'right', 'left'];
+
+    function isNumber(value) {
+        return typeof value === 'number' && isFinite(value);
+    }
+
+    function integersBetween(from, to) {
+        const values = [];
+        for (let v = Math.ceil(from); v <= Math.floor(to); v++) {
+            values.push(v);
+        }
+        return values;
+    }
+
+    function pointLayer(points, color, opacity, radius, pLabel) {
+        return new LABKEY.vis.Layer({
+            data: points,
+            geom: new LABKEY.vis.Geom.Point({size: radius, opacity: opacity, color: color}),
+            aes: {
+                x: 'log2Fc',
+                y: 'y',
+                hoverText: function(row) {
+                    return row.name + '\nlog2 fold change: ' + formatNumber(row.log2Fc)
+                            + '\n' + pLabel + ': ' + formatNumber(row.p);
+                },
+                pointClickFn: function(event, row) {
+                    window.location = featureUrl(row.id);
+                }
+            }
+        });
+    }
+
+    function overlaps(a, b) {
+        return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+    }
+
+    function centerDistance(box, x, y) {
+        const dx = (box.left + box.right) / 2 - x;
+        const dy = (box.top + box.bottom) / 2 - y;
+        return Math.sqrt(dx * dx + dy * dy);
+    }
+
     /**
-     * A volcano plot of one contrast. log2 fold change on the x-axis, -log10 of the adjusted p-value on the y-axis.
-     * Points are not colored by significance. A click on a point opens the feature page.
+     * Chooses which hits are labeled and on which side, as Skyline-PRISM's PlaceVolcanoLabels does. The hits are taken
+     * strongest first. A label goes in the first place where it is inside the plot area, clear of every label already
+     * placed and of every hit's point, and nearer its own point than any other. A hit with no such place is left out and
+     * the next one is tried, until maxLabels are placed. A place that a later hit's label would take is tried last.
+     * points - [{x, y, width, height}] in pixels with y downward, the size being that of the hit's label
+     * bounds - {left, top, right, bottom} of the plot area
+     * returns [{index, box}]
+     */
+    function placeVolcanoLabels(points, bounds, markerRadius, labelGap, maxLabels) {
+        const marks = points.map(function(p) {
+            return {left: p.x - markerRadius, top: p.y - markerRadius, right: p.x + markerRadius, bottom: p.y + markerRadius};
+        });
+        const gap = markerRadius + labelGap;
+        const lean = markerRadius / 2;
+        function boxFor(k, side) {
+            const p = points[k];
+            const w = p.width;
+            const h = p.height;
+            switch (side) {
+                case 'above': return {left: p.x - w / 2, top: p.y - gap - h, right: p.x + w / 2, bottom: p.y - gap};
+                case 'aboveRight': return {left: p.x + lean, top: p.y - gap - h, right: p.x + lean + w, bottom: p.y - gap};
+                case 'aboveLeft': return {left: p.x - lean - w, top: p.y - gap - h, right: p.x - lean, bottom: p.y - gap};
+                case 'below': return {left: p.x - w / 2, top: p.y + gap, right: p.x + w / 2, bottom: p.y + gap + h};
+                case 'right': return {left: p.x + gap, top: p.y - h / 2, right: p.x + gap + w, bottom: p.y + h / 2};
+                default: return {left: p.x - gap - w, top: p.y - h / 2, right: p.x - gap, bottom: p.y + h / 2};
+            }
+        }
+        const candidates = Math.min(points.length, maxLabels * LABEL_CANDIDATES_PER_LABEL);
+        const natural = [];
+        for (let k = 0; k < candidates; k++) {
+            natural.push(boxFor(k, 'above'));
+        }
+        const placed = [];
+        function clear(i, box, considerate) {
+            if (box.left < bounds.left || box.right > bounds.right || box.top < bounds.top || box.bottom > bounds.bottom) {
+                return false;
+            }
+            if (placed.some(function(p) { return overlaps(box, p.box); })) {
+                return false;
+            }
+            const own = LABEL_OWNERSHIP_MARGIN * centerDistance(box, points[i].x, points[i].y);
+            for (let k = 0; k < points.length; k++) {
+                if (k !== i && (overlaps(box, marks[k]) || centerDistance(box, points[k].x, points[k].y) < own)) {
+                    return false;
+                }
+            }
+            if (considerate) {
+                const stillToLabel = maxLabels - placed.length - 1;
+                for (let k = i + 1; k < candidates && k <= i + stillToLabel; k++) {
+                    if (overlaps(box, natural[k])) {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+        for (let i = 0; i < candidates && placed.length < maxLabels; i++) {
+            let chosen = null;
+            [true, false].forEach(function(considerate) {
+                LABEL_SIDES.forEach(function(side) {
+                    if (chosen === null) {
+                        const box = boxFor(i, side);
+                        if (clear(i, box, considerate)) {
+                            chosen = box;
+                        }
+                    }
+                });
+            });
+            if (chosen !== null) {
+                placed.push({index: i, box: chosen});
+            }
+        }
+        return placed;
+    }
+
+    /**
+     * Draws the guides of the hit rule and the names of the strongest hits over a rendered volcano plot, and makes the
+     * title and the axis labels bold. LABKEY.vis has no geom for a line across the plot area or for text at a point.
+     * hits - the hits, strongest first
+     * scale - the width of the plot as a fraction of REFERENCE_WIDTH
+     */
+    function drawVolcanoOverlay(plot, renderTo, rule, hits, scale) {
+        const grid = plot.grid;
+        const xScale = plot.scales && plot.scales.x ? plot.scales.x.scale : null;
+        const yScale = plot.scales && plot.scales.yLeft ? plot.scales.yLeft.scale : null;
+        if (!grid || !xScale || !yScale || typeof d3 === 'undefined') {
+            return;
+        }
+        const svg = d3.select('#' + renderTo).select('svg');
+        svg.selectAll('.' + renderTo + '-labels text').style('font-weight', 'bold');
+        const overlay = svg.append('g').attr('aria-hidden', 'true').style('pointer-events', 'none');
+        function line(x1, y1, x2, y2) {
+            overlay.append('line').attr('x1', x1).attr('y1', y1).attr('x2', x2).attr('y2', y2)
+                    .attr('stroke', GUIDE_COLOR).attr('stroke-width', 2);
+        }
+        function vertical(value) {
+            const x = xScale(value);
+            if (x >= grid.leftEdge && x <= grid.rightEdge) {
+                line(x, grid.topEdge, x, grid.bottomEdge);
+            }
+        }
+        if (isNumber(rule.alpha) && rule.alpha > 0) {
+            // A cut of 0 has no vertical guides. A line at 0 would look like a threshold.
+            if (isNumber(rule.minLog2Fc) && rule.minLog2Fc > 0) {
+                vertical(-rule.minLog2Fc);
+                vertical(rule.minLog2Fc);
+            }
+            const y = yScale(-Math.log10(rule.alpha));
+            if (y >= grid.topEdge && y <= grid.bottomEdge) {
+                line(grid.leftEdge, y, grid.rightEdge, y);
+            }
+        }
+        // The size of a bold label is estimated, as in Skyline-PRISM, so the layout does not depend on the font.
+        const fontSize = LABEL_FONT_SIZE * scale;
+        const points = hits.map(function(hit) {
+            return {
+                x: xScale(hit.log2Fc),
+                y: yScale(hit.y),
+                width: 0.62 * fontSize * Math.max(1, hit.name.length),
+                height: 1.1 * fontSize
+            };
+        });
+        const bounds = {left: grid.leftEdge, top: grid.topEdge, right: grid.rightEdge, bottom: grid.bottomEdge};
+        placeVolcanoLabels(points, bounds, HIT_RADIUS * scale, LABEL_GAP * scale, LABELED_HITS).forEach(function(label) {
+            overlay.append('text').attr('x', (label.box.left + label.box.right) / 2).attr('y', label.box.bottom - 0.2 * fontSize)
+                    .attr('text-anchor', 'middle').style('font-size', fontSize + 'px').style('font-weight', 'bold')
+                    .style('fill', '#111111').text(hits[label.index].name);
+        });
+    }
+
+    /**
+     * A volcano plot of one contrast. log2 fold change on the x-axis, -log10 of the p-value that the hit rule tests on
+     * the y-axis. A click on a point opens the feature page.
      * config.renderTo - the id of the element to draw into
      * config.messageId - the id of the status element for messages
      * config.contrastId - the Id of the Contrast row
+     * config.title - the title above the plot
      * config.xLabel - the x-axis label
+     * config.rule - {alpha, minLog2Fc, rawP, corrected}, Skyline-PRISM's hit rule. A result is a hit when its p-value
+     *     is below alpha and its absolute log2 fold change is at least minLog2Fc. The p-value is the adjusted one
+     *     unless rawP is true. A hit is red when the change is positive and blue when it is negative. Without alpha,
+     *     every point has the same color and no guide is drawn.
      */
     LABKEY.skylineprism.renderVolcanoPlot = function(config) {
+        const rule = config.rule || {};
+        const hasHitRule = isNumber(rule.alpha) && rule.alpha > 0;
+        const minLog2Fc = isNumber(rule.minLog2Fc) ? rule.minLog2Fc : 0;
+        const pColumn = rule.rawP ? 'PValue' : 'AdjPValue';
+        const adjusted = !rule.rawP && rule.corrected !== false;
+        const pLabel = adjusted ? 'adjusted p-value' : 'p-value';
         LABKEY.Query.selectRows({
             schemaName: 'skylineprism',
             queryName: 'DifferentialResult',
-            columns: 'Id,FeatureId,Label,Gene,Log2Fc,AdjPValue',
+            columns: 'Id,FeatureId,Label,Gene,Accession,Log2Fc,' + pColumn,
             filterArray: [LABKEY.Filter.create('ContrastId', config.contrastId)],
             maxRows: -1,
             requiredVersion: 9.1,
@@ -64,55 +283,87 @@ if (!LABKEY.skylineprism) {
                 let skipped = 0;
                 response.rows.forEach(function(row) {
                     const log2Fc = row.Log2Fc.value;
-                    const adjP = row.AdjPValue.value;
-                    if (log2Fc === null || adjP === null || adjP <= 0) {
+                    const p = row[pColumn].value;
+                    if (!isNumber(log2Fc) || !isNumber(p)) {
                         skipped++;
                         return;
                     }
                     points.push({
                         id: row.Id.value,
-                        name: row.Label.value || row.Gene.value || row.FeatureId.value,
+                        name: String(row.Label.value || row.Gene.value || row.Accession.value || row.FeatureId.value),
                         log2Fc: log2Fc,
-                        adjP: adjP,
-                        y: -Math.log10(adjP)
+                        p: p,
+                        y: -Math.log10(Math.max(p, MIN_P_VALUE)),
+                        hit: hasHitRule && p < rule.alpha && Math.abs(log2Fc) >= minLog2Fc
                     });
                 });
                 if (points.length === 0) {
-                    showMessage(config, 'No result of this contrast has both a log2 fold change and an adjusted p-value above 0.', true);
+                    showMessage(config, 'No result of this contrast has both a log2 fold change and a p-value.', true);
                     return;
+                }
+                const hits = points.filter(function(p) { return p.hit; });
+                const width = plotWidth(config.renderTo);
+                const scale = width / REFERENCE_WIDTH;
+                const layers = [];
+                if (hasHitRule) {
+                    // The hits are the later layers, so they are drawn over the other points.
+                    [
+                        [points.filter(function(p) { return !p.hit; }), OTHER_COLOR, 0.7, OTHER_RADIUS * scale],
+                        [hits.filter(function(p) { return p.log2Fc > 0; }), UP_COLOR, 1, HIT_RADIUS * scale],
+                        [hits.filter(function(p) { return p.log2Fc < 0; }), DOWN_COLOR, 1, HIT_RADIUS * scale],
+                        [hits.filter(function(p) { return p.log2Fc === 0; }), NO_DIRECTION_COLOR, 1, HIT_RADIUS * scale]
+                    ].forEach(function(series) {
+                        if (series[0].length > 0) {
+                            layers.push(pointLayer(series[0], series[1], series[2], series[3], pLabel));
+                        }
+                    });
+                }
+                else {
+                    layers.push(pointLayer(points, POINT_COLOR, 0.85, OTHER_RADIUS * scale, pLabel));
+                }
+                const xs = points.map(function(p) { return p.log2Fc; });
+                const ys = points.map(function(p) { return p.y; });
+                const minX = Math.min.apply(null, xs);
+                const maxX = Math.max.apply(null, xs);
+                const minY = Math.min.apply(null, ys);
+                const maxY = Math.max.apply(null, ys);
+                const xPad = X_PADDING * (maxX - minX || 1);
+                const yPad = Y_PADDING * (maxY - minY || 1);
+                const xDomain = [minX - xPad, maxX + xPad];
+                const bottomY = minY - yPad;
+                // Room above the strongest hits for their labels.
+                const topY = maxY + yPad + (hits.length > 0 ? HEADROOM * (maxY + yPad - bottomY) : 0);
+                function scaled(value) {
+                    return Math.round(value * scale);
                 }
                 const plot = new LABKEY.vis.Plot({
                     renderTo: config.renderTo,
                     rendererType: 'd3',
-                    width: plotWidth(config.renderTo),
-                    height: PLOT_HEIGHT,
+                    width: width,
+                    height: Math.round(width * REFERENCE_HEIGHT / REFERENCE_WIDTH),
+                    margins: {top: scaled(VOLCANO_MARGINS.top), right: scaled(VOLCANO_MARGINS.right),
+                        bottom: scaled(VOLCANO_MARGINS.bottom), left: scaled(VOLCANO_MARGINS.left)},
                     labels: {
-                        x: {value: config.xLabel || 'log2 fold change'},
-                        y: {value: '-log10 adjusted p-value'}
+                        main: {value: config.title || '', position: scaled(TITLE_OFFSET), fontSize: scaled(TITLE_FONT_SIZE)},
+                        x: {value: config.xLabel || 'log2 fold change', position: scaled(X_LABEL_OFFSET), fontSize: scaled(AXIS_LABEL_FONT_SIZE)},
+                        y: {value: '-log10(' + pLabel + ')', position: scaled(Y_LABEL_OFFSET), fontSize: scaled(AXIS_LABEL_FONT_SIZE)}
                     },
-                    layers: [new LABKEY.vis.Layer({
-                        data: points,
-                        geom: new LABKEY.vis.Geom.Point({size: 3, opacity: 0.85, color: '#3366cc'}),
-                        aes: {
-                            x: 'log2Fc',
-                            y: 'y',
-                            hoverText: function(row) {
-                                return row.name + '\nlog2 fold change: ' + formatNumber(row.log2Fc)
-                                        + '\nadjusted p-value: ' + formatNumber(row.adjP);
-                            },
-                            pointClickFn: function(event, row) {
-                                window.location = featureUrl(row.id);
-                            }
-                        }
-                    })],
+                    layers: layers,
                     scales: {
-                        x: {scaleType: 'continuous'},
-                        y: {scaleType: 'continuous'}
+                        x: {scaleType: 'continuous', domain: xDomain, tickValues: integersBetween(xDomain[0], xDomain[1]),
+                            fontSize: scaled(TICK_FONT_SIZE)},
+                        y: {scaleType: 'continuous', domain: [bottomY, topY], tickValues: integersBetween(bottomY, topY),
+                            fontSize: scaled(TICK_FONT_SIZE)}
                     }
                 });
                 plot.render();
+                // The strongest hits first, by significance and then by the size of the change.
+                const ordered = hits.slice().sort(function(a, b) {
+                    return b.y - a.y || Math.abs(b.log2Fc) - Math.abs(a.log2Fc);
+                });
+                drawVolcanoOverlay(plot, config.renderTo, rule, ordered, scale);
                 if (skipped > 0) {
-                    showMessage(config, skipped + (skipped === 1 ? ' result is' : ' results are') + ' not plotted. A point needs a log2 fold change and an adjusted p-value above 0.', false);
+                    showMessage(config, skipped + (skipped === 1 ? ' result is' : ' results are') + ' not plotted. A point needs a log2 fold change and a p-value.', false);
                 }
             },
             failure: function(error) {

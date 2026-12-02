@@ -37,6 +37,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Parses the JSON and CSV files of a Skyline-PRISM output directory. Values are stored as Skyline-PRISM wrote them.
@@ -297,6 +299,35 @@ public class PrismOutputParser
             }
         }
         return terms;
+    }
+
+    /**
+     * quant_parameters.json has the thresholds of the hit rule only as text and in the saved command line.
+     * @param json the contents of quant_parameters.json
+     * @param option an option of prism differential that takes a number, for example --alpha
+     * @return the number given for the option in "command", or null if the command does not have one
+     */
+    public static @Nullable Double parseCommandOption(@Nullable String json, String option)
+    {
+        String command = json == null ? null : new JSONObject(json).optString("command", null);
+        if (command == null)
+        {
+            return null;
+        }
+        Matcher matcher = Pattern.compile("(?:^|\\s)" + Pattern.quote(option) + "(?:\\s+|=)(\\S+)").matcher(command);
+        Double number = matcher.find() ? parseDouble(matcher.group(1)) : null;
+        return number == null || number.isInfinite() ? null : number;
+    }
+
+    /**
+     * @param json the contents of quant_parameters.json
+     * @param flag an option of prism differential that takes no value, for example --raw-p
+     * @return true if "command" has the flag
+     */
+    public static boolean hasCommandFlag(@Nullable String json, String flag)
+    {
+        String command = json == null ? null : new JSONObject(json).optString("command", null);
+        return command != null && Pattern.compile("(?:^|\\s)" + Pattern.quote(flag) + "(?:\\s|$)").matcher(command).find();
     }
 
     /** @return the number, or null for an empty value, NA or NaN */
@@ -579,6 +610,26 @@ public class PrismOutputParser
             {
                 assertTrue(e.getMessage().contains("has no contrast"));
             }
+        }
+
+        @Test
+        public void testParseCommandOption()
+        {
+            String json = """
+                    {"command": "prism differential -d \\"C:\\\\data\\\\out\\" --design unpaired --alpha 0.05 --min-log2fc=1 --report --alphabet 3"}""";
+            assertEquals("The number after --alpha should be returned", Double.valueOf(0.05), parseCommandOption(json, "--alpha"));
+            assertEquals("A number joined to the option with = should be returned", Double.valueOf(1), parseCommandOption(json, "--min-log2fc"));
+            assertNull("An option that takes no number should have no value", parseCommandOption(json, "--report"));
+            assertNull("An option that takes text should have no value", parseCommandOption(json, "--design"));
+            assertNull("An option that is not in the command should have no value", parseCommandOption(json, "--detection-q"));
+            assertNull("A file with no command should have no value", parseCommandOption("{\"design\": \"trend\"}", "--alpha"));
+            assertNull("A missing file should have no value", parseCommandOption(null, "--alpha"));
+
+            assertTrue("A flag in the command should be found", hasCommandFlag(json, "--report"));
+            assertFalse("A flag that only starts another option should not be found", hasCommandFlag(json, "--rep"));
+            assertFalse("A flag that is not in the command should not be found", hasCommandFlag(json, "--raw-p"));
+            assertTrue("A flag at the end of the command should be found", hasCommandFlag("{\"command\": \"prism differential --raw-p\"}", "--raw-p"));
+            assertFalse("A missing file should have no flag", hasCommandFlag(null, "--raw-p"));
         }
 
         @Test

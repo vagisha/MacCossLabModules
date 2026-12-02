@@ -42,7 +42,9 @@
             renderTo: <%=q(elementId)%>,
             messageId: <%=q(messageId)%>,
             contrastId: <%=bean.contrastId()%>,
-            xLabel: <%=q(bean.xLabel())%>
+            title: <%=q(bean.contrastName())%>,
+            xLabel: <%=q(bean.xLabel())%>,
+            rule: <%=json(bean.rule(), 0)%>
         });
     });
 </script>

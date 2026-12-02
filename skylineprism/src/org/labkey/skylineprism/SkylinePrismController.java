@@ -56,6 +56,7 @@ import org.labkey.api.view.WebPartView;
 import org.labkey.skylineprism.SkylinePrismManager.SamplePoint;
 import org.labkey.skylineprism.SkylinePrismManager.SkylineProtein;
 import org.labkey.skylineprism.importer.PrismImporter;
+import org.labkey.skylineprism.importer.PrismOutputParser;
 import org.labkey.skylineprism.model.PrismContrast;
 import org.labkey.skylineprism.model.PrismResult;
 import org.labkey.skylineprism.model.PrismRun;
@@ -78,6 +79,7 @@ import static org.labkey.api.util.DOM.A;
 import static org.labkey.api.util.DOM.Attribute.href;
 import static org.labkey.api.util.DOM.Attribute.rel;
 import static org.labkey.api.util.DOM.Attribute.scope;
+import static org.labkey.api.util.DOM.Attribute.style;
 import static org.labkey.api.util.DOM.Attribute.target;
 import static org.labkey.api.util.DOM.DETAILS;
 import static org.labkey.api.util.DOM.DIV;
@@ -103,7 +105,18 @@ public class SkylinePrismController extends SpringActionController
     private static final String PAGE_TITLE_RUNS = "Skyline-PRISM Analysis Runs";
     private static final String NOT_A_SUBDIRECTORY = "The Skyline-PRISM output directory must be a subdirectory of the folder's file root.";
     private static final String PAGE_TITLE_DELETE_RUN = "Delete Skyline-PRISM Analysis Run";
+    // The summary of a details element with this class is displayed as a LabKey button.
+    private static final String BUTTON_CLASS = "labkey-button";
+    // The button style capitalizes each word, which changes how a file name in the text is displayed.
+    private static final String BUTTON_STYLE = "text-transform: none";
     private static final String QC_REPORT_HTML = "qc_report.html";
+    // Options of the prism differential command that set the thresholds of the hit rule.
+    private static final String OPTION_ALPHA = "--alpha";
+    private static final String OPTION_MIN_LOG2FC = "--min-log2fc";
+    // With this flag the hit rule tests the p-value, not the adjusted p-value.
+    private static final String FLAG_RAW_P = "--raw-p";
+    // The value of "correction" in quant_parameters.json when no multiple-testing correction ran.
+    private static final String CORRECTION_NONE = "none";
     private static final String PARAM_ID = "id";
     private static final String FIELDS_TABLE_CLASS = "lk-fields-table";
     private static final String LABEL_CLASS = "labkey-form-label";
@@ -194,7 +207,7 @@ public class SkylinePrismController extends SpringActionController
             contrasts.setTitle("Contrasts");
             view.addView(contrasts);
 
-            HtmlView parametersView = new HtmlView(DETAILS(SUMMARY("Show the contents of " + PrismImporter.PARAMETERS_JSON),
+            HtmlView parametersView = new HtmlView(DETAILS(SUMMARY(cl(BUTTON_CLASS).at(style, BUTTON_STYLE), "Show the contents of " + PrismImporter.PARAMETERS_JSON),
                     PRE(prettyJson(_run.parameters()))));
             parametersView.setTitle("Processing Parameters");
             view.addView(parametersView);
@@ -239,13 +252,17 @@ public class SkylinePrismController extends SpringActionController
                             property("Hit rule", _contrast.hitRule()),
                             property("Features tested", _contrast.testedCount())),
                     StringUtils.isBlank(_contrast.headerLines()) ? null : PRE(_contrast.headerLines()),
-                    DETAILS(SUMMARY("Show the contents of quant_parameters.json"), PRE(prettyJson(_contrast.parameters())))));
+                    DETAILS(SUMMARY(cl(BUTTON_CLASS).at(style, BUTTON_STYLE), "Show the contents of quant_parameters.json"), PRE(prettyJson(_contrast.parameters())))));
             contrastView.setTitle(_contrast.name());
             VBox view = new VBox(contrastView);
 
             JspView<VolcanoPlotBean> plot = new JspView<>("/org/labkey/skylineprism/view/volcanoPlot.jsp",
-                    new VolcanoPlotBean(_contrast.id(), _contrast.name(), design.foldChangeLabel()));
-            plot.setTitle("Volcano Plot");
+                    new VolcanoPlotBean(_contrast.id(), _contrast.name(), design.foldChangeLabel(), new JSONObject()
+                            .put("alpha", PrismOutputParser.parseCommandOption(_contrast.parameters(), OPTION_ALPHA))
+                            .put("minLog2Fc", PrismOutputParser.parseCommandOption(_contrast.parameters(), OPTION_MIN_LOG2FC))
+                            .put("rawP", PrismOutputParser.hasCommandFlag(_contrast.parameters(), FLAG_RAW_P))
+                            .put("corrected", !CORRECTION_NONE.equalsIgnoreCase(_contrast.correction()))));
+            plot.setTitle("Differential abundance");
             view.addView(plot);
 
             QueryView results = filteredQueryView(schema, SkylinePrismSchema.TABLE_DIFFERENTIAL_RESULT, "Results", FIELD_CONTRAST_ID,
@@ -345,7 +362,7 @@ public class SkylinePrismController extends SpringActionController
                 });
                 JspView<AbundancePlotBean> plot = new JspView<>("/org/labkey/skylineprism/view/abundancePlot.jsp",
                         new AbundancePlotBean(featureView.getTitle(), _contrast.name(), json, List.copyOf(arms), design.groupBy()));
-                HtmlView table = new HtmlView(DETAILS(SUMMARY("Show the per-sample values as a table"),
+                HtmlView table = new HtmlView(DETAILS(SUMMARY(cl(BUTTON_CLASS).at(style, BUTTON_STYLE), "Show the per-sample values as a table"),
                         TABLE(cl("labkey-data-region-legacy", "labkey-show-borders"),
                                 THEAD(TR(TH(at(scope, "col"), "Sample"), TH(at(scope, "col"), StringUtils.defaultString(design.groupBy(), "Arm")),
                                         TH(at(scope, "col"), "Abundance"))),
@@ -424,8 +441,12 @@ public class SkylinePrismController extends SpringActionController
         }
     }
 
-    /** The bean of volcanoPlot.jsp. */
-    public record VolcanoPlotBean(int contrastId, String contrastName, String xLabel) {}
+    /**
+     * The bean of volcanoPlot.jsp. rule is Skyline-PRISM's hit rule, read from the saved command. alpha and minLog2Fc are
+     * its thresholds, and either one is absent when the command does not give a number for it. rawP is true when the
+     * rule tests the p-value and not the adjusted p-value. corrected is true when a multiple-testing correction ran.
+     */
+    public record VolcanoPlotBean(int contrastId, String contrastName, String xLabel, JSONObject rule) {}
 
     /** The bean of abundancePlot.jsp. Each point has the arm, the sample and the value. */
     public record AbundancePlotBean(String featureName, String contrastName, JSONArray points, List<String> arms, String xLabel) {}
