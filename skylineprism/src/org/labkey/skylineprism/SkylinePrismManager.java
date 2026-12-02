@@ -83,6 +83,11 @@ public class SkylinePrismManager
         return getSchema().getTable(SkylinePrismSchema.TABLE_PROTEIN_GROUP);
     }
 
+    public static TableInfo getTableInfoProteinAbundance()
+    {
+        return getSchema().getTable(SkylinePrismSchema.TABLE_PROTEIN_ABUNDANCE);
+    }
+
     public static TableInfo getTableInfoContrast()
     {
         return getSchema().getTable(SkylinePrismSchema.TABLE_CONTRAST);

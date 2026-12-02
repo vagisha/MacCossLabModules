@@ -50,6 +50,7 @@ public class SkylinePrismSchema extends UserSchema
     public static final String TABLE_SAMPLE = "Sample";
     public static final String TABLE_SAMPLE_ANNOTATION = "SampleAnnotation";
     public static final String TABLE_PROTEIN_GROUP = "ProteinGroup";
+    public static final String TABLE_PROTEIN_ABUNDANCE = "ProteinAbundance";
     public static final String TABLE_CONTRAST = "Contrast";
     public static final String TABLE_DIFFERENTIAL_RESULT = "DifferentialResult";
     public static final String TABLE_SAMPLE_VALUE = "SampleValue";
@@ -57,6 +58,7 @@ public class SkylinePrismSchema extends UserSchema
 
     private static final String COL_ANALYSIS_RUN_ID = "AnalysisRunId";
     private static final String COL_SAMPLE_ID = "SampleId";
+    private static final String COL_PROTEIN_GROUP_ID = "ProteinGroupId";
     private static final String COL_CONTRAST_ID = "ContrastId";
     private static final String COL_DIFFERENTIAL_RESULT_ID = "DifferentialResultId";
     private static final String COL_ID = "Id";
@@ -72,7 +74,7 @@ public class SkylinePrismSchema extends UserSchema
 
     private static final Set<String> TABLE_NAMES = new CaseInsensitiveTreeSet(List.of(
             TABLE_ANALYSIS_RUN, TABLE_ANALYSIS_INPUT, TABLE_SAMPLE, TABLE_SAMPLE_ANNOTATION, TABLE_PROTEIN_GROUP,
-            TABLE_CONTRAST, TABLE_DIFFERENTIAL_RESULT, TABLE_SAMPLE_VALUE, TABLE_ENRICHMENT_TERM));
+            TABLE_PROTEIN_ABUNDANCE, TABLE_CONTRAST, TABLE_DIFFERENTIAL_RESULT, TABLE_SAMPLE_VALUE, TABLE_ENRICHMENT_TERM));
 
     public SkylinePrismSchema(User user, Container container)
     {
@@ -119,6 +121,11 @@ public class SkylinePrismSchema extends UserSchema
         if (TABLE_PROTEIN_GROUP.equalsIgnoreCase(name))
         {
             return new SkylinePrismTable(SkylinePrismManager.getTableInfoProteinGroup(), this, cf, List.of(toAnalysisRun()));
+        }
+        if (TABLE_PROTEIN_ABUNDANCE.equalsIgnoreCase(name))
+        {
+            return new SkylinePrismTable(SkylinePrismManager.getTableInfoProteinAbundance(), this, cf,
+                    List.of(toProteinGroup(), toAnalysisRun()));
         }
         if (TABLE_CONTRAST.equalsIgnoreCase(name))
         {
@@ -197,6 +204,11 @@ public class SkylinePrismSchema extends UserSchema
     private static ParentJoin toSample()
     {
         return new ParentJoin(COL_SAMPLE_ID, SkylinePrismManager.getTableInfoSample());
+    }
+
+    private static ParentJoin toProteinGroup()
+    {
+        return new ParentJoin(COL_PROTEIN_GROUP_ID, SkylinePrismManager.getTableInfoProteinGroup());
     }
 
     private static ParentJoin toContrast()

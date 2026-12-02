@@ -66,6 +66,7 @@ import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -85,6 +86,7 @@ public class PrismImporter
     private static final String PANORAMA_JSON = "panorama.json";
     private static final String SAMPLE_METADATA_CSV = "sample_metadata.csv";
     private static final String PROTEIN_GROUPS_CSV = "protein_groups.csv";
+    private static final String CORRECTED_PROTEINS_PARQUET = "corrected_proteins.parquet";
     private static final String QUANT_DIRECTORY = "quant";
     private static final String QUANT_PARAMETERS_JSON = "quant_parameters.json";
     private static final String DIFFERENTIAL_CSV = "differential.csv";
@@ -93,6 +95,7 @@ public class PrismImporter
 
     private static final String COL_FEATURE_ID = "feature_id";
     private static final String COL_LABEL = "label";
+    private static final String COL_PROTEIN_GROUP = "protein_group";
     private static final int SAMPLE_VALUE_BATCH_SIZE = 5000;
 
     private final Container _container;
@@ -132,6 +135,8 @@ public class PrismImporter
         Path groupsFile = optionalFile(directory, PROTEIN_GROUPS_CSV);
         List<ProteinGroupInfo> groups = groupsFile == null ? List.of() : PrismOutputParser.parseProteinGroups(newReader(groupsFile));
 
+        Path abundancesFile = optionalFile(directory, CORRECTED_PROTEINS_PARQUET);
+
         Path quantDirectory = directory.resolve(QUANT_DIRECTORY);
         Path quantParametersFile = optionalFile(quantDirectory, QUANT_PARAMETERS_JSON);
         Path differentialFile = optionalFile(quantDirectory, DIFFERENTIAL_CSV);
@@ -156,6 +161,10 @@ public class PrismImporter
             saveInputs(runId, run.sourceFiles());
             Map<String, Integer> sampleIds = saveSamples(runId, samples);
             saveProteinGroups(runId, groups);
+            if (abundancesFile != null)
+            {
+                saveProteinAbundances(runId, abundancesFile, sampleIds);
+            }
             if (contrast != null)
             {
                 saveContrast(runId, contrast, differential, sampleIds, quantDirectory);
@@ -306,6 +315,76 @@ public class PrismImporter
                 + " MemberProteins, SubsumedProteins, PeptideCount, UniquePeptideCount, RazorPeptideCount, AllMappedPeptideCount)"
                 + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows);
         _log.info("Protein groups: {}", rows.size());
+    }
+
+    /**
+     * Reads corrected_proteins.parquet, which has one row per protein group and one column per sample, into one row
+     * per value. saveProteinGroups has already deleted the ProteinAbundance rows of the earlier import, with the
+     * ProteinGroup rows that they reference.
+     */
+    private void saveProteinAbundances(int runId, Path abundancesFile, Map<String, Integer> sampleIds) throws IOException, SQLException
+    {
+        String sql = "INSERT INTO " + SkylinePrismManager.getTableInfoProteinAbundance().getSelectName()
+                + " (ProteinGroupId, SampleId, Value) VALUES (?, ?, ?)";
+        Map<String, Integer> groupIds = new SqlSelector(_schema, "SELECT PrismGroupId, Id FROM "
+                + SkylinePrismManager.getTableInfoProteinGroup().getSelectName() + " WHERE AnalysisRunId = ?", runId).getValueMap();
+        try (PrismParquetReader parquet = new PrismParquetReader(abundancesFile))
+        {
+            if (!parquet.hasColumn(COL_PROTEIN_GROUP))
+            {
+                throw new IllegalArgumentException(CORRECTED_PROTEINS_PARQUET + " has no " + COL_PROTEIN_GROUP + " column");
+            }
+            // The columns of double values are the samples. The Sample row of each one that is a sample of the run.
+            Map<String, Integer> columnSampleIds = new LinkedHashMap<>();
+            for (String column : parquet.getDoubleColumns())
+            {
+                Integer sampleId = sampleIds.get(column);
+                if (sampleId == null)
+                {
+                    _log.warn("Skipped column '{}' of {}. It is not a sample in {}.", column, CORRECTED_PROTEINS_PARQUET, SAMPLE_METADATA_CSV);
+                }
+                else
+                {
+                    columnSampleIds.put(column, sampleId);
+                }
+            }
+
+            List<List<Object>> values = new ArrayList<>();
+            int valueCount = 0;
+            int groupCount = 0;
+            int skippedGroups = 0;
+            while (parquet.nextRow())
+            {
+                Integer groupId = groupIds.get(parquet.getString(COL_PROTEIN_GROUP));
+                if (groupId == null)
+                {
+                    skippedGroups++;
+                    continue;
+                }
+                groupCount++;
+                for (Map.Entry<String, Integer> column : columnSampleIds.entrySet())
+                {
+                    Double value = parquet.getDouble(column.getKey());
+                    if (value != null && !value.isNaN())
+                    {
+                        values.add(Arrays.asList(groupId, column.getValue(), value));
+                    }
+                }
+                if (values.size() >= SAMPLE_VALUE_BATCH_SIZE)
+                {
+                    Table.batchExecute(_schema, sql, values);
+                    valueCount += values.size();
+                    values.clear();
+                }
+            }
+            Table.batchExecute(_schema, sql, values);
+            valueCount += values.size();
+            _log.info("Protein abundances: {} for {} protein groups and {} samples", valueCount, groupCount, columnSampleIds.size());
+            if (skippedGroups > 0)
+            {
+                _log.warn("Skipped {} rows of {}. Their protein groups are not in {}.", skippedGroups, CORRECTED_PROTEINS_PARQUET, PROTEIN_GROUPS_CSV);
+            }
+        }
     }
 
     private void saveContrast(int runId, ContrastInfo contrast, DifferentialFile differential, Map<String, Integer> sampleIds,
@@ -540,7 +619,7 @@ public class PrismImporter
             Path sampleData = JunitUtil.getSampleData(ModuleLoader.getInstance().getModule(SkylinePrismModule.class), SAMPLE_DATA).toPath();
             _tempDirectory = FileUtil.createTempDirectory("skylineprism");
             _directory = Files.createDirectory(_tempDirectory.resolve(DIRECTORY));
-            for (String file : List.of(PARAMETERS_JSON, SAMPLE_METADATA_CSV, PROTEIN_GROUPS_CSV))
+            for (String file : List.of(PARAMETERS_JSON, SAMPLE_METADATA_CSV, PROTEIN_GROUPS_CSV, CORRECTED_PROTEINS_PARQUET))
             {
                 Files.copy(sampleData.resolve(file), _directory.resolve(file));
             }
@@ -573,6 +652,8 @@ public class PrismImporter
             assertEquals("The import should add a result for each row of differential.csv", Long.valueOf(51), countsA.get(SkylinePrismSchema.TABLE_DIFFERENTIAL_RESULT));
             assertEquals("Each of the 51 features should have a value for each of the 160 samples in the contrast",
                     Long.valueOf(51 * 160), countsA.get(SkylinePrismSchema.TABLE_SAMPLE_VALUE));
+            assertEquals("Each of the 51 protein groups should have an abundance for each of the 192 samples",
+                    Long.valueOf(51 * 192), countsA.get(SkylinePrismSchema.TABLE_PROTEIN_ABUNDANCE));
 
             importInto(_folderB);
             assertEquals("A second folder should see only its own rows, the same number as the first", countsA, counts(_folderB));
@@ -600,6 +681,8 @@ public class PrismImporter
             assertEquals("The per-sample values of the deleted two-group contrast should be gone", Long.valueOf(0),
                     afterRerun.get(SkylinePrismSchema.TABLE_SAMPLE_VALUE));
             assertEquals("The samples should be kept", countsA.get(SkylinePrismSchema.TABLE_SAMPLE), afterRerun.get(SkylinePrismSchema.TABLE_SAMPLE));
+            assertEquals("The protein abundances should be replaced, not added to", countsA.get(SkylinePrismSchema.TABLE_PROTEIN_ABUNDANCE),
+                    afterRerun.get(SkylinePrismSchema.TABLE_PROTEIN_ABUNDANCE));
             assertEquals("The other folder should not change", countsA, counts(_folderB));
         }
 

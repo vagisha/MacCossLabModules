@@ -26,6 +26,7 @@ import org.labkey.api.view.WebPartFactory;
 import org.labkey.skylineprism.importer.PrismCsvReader;
 import org.labkey.skylineprism.importer.PrismImporter;
 import org.labkey.skylineprism.importer.PrismOutputParser;
+import org.labkey.skylineprism.importer.PrismParquetReader;
 import org.labkey.skylineprism.pipeline.PrismPipelineProvider;
 import org.labkey.skylineprism.view.PrismRunsWebPart;
 
@@ -90,7 +91,10 @@ public class SkylinePrismModule extends DefaultModule
     @Override
     public @NotNull Set<Class<?>> getIntegrationTests()
     {
-        return Set.of(PrismImporter.IntegrationTestCase.class);
+        return Set.of(
+                PrismImporter.IntegrationTestCase.class,
+                PrismParquetReader.TestCase.class
+        );
     }
 
     @Override

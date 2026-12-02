@@ -14,11 +14,36 @@
  * limitations under the License.
  */
 import org.labkey.gradle.util.BuildUtils;
+import org.labkey.gradle.util.ExternalDependency;
 
 plugins {
     id 'org.labkey.build.module'
 }
 
 dependencies {
+    BuildUtils.addExternalDependency(
+        project,
+        new ExternalDependency(
+            "dev.hardwood:hardwood-core:${hardwoodVersion}",
+            "Hardwood",
+            "Hardwood",
+            "https://hardwood.dev",
+            ExternalDependency.APACHE_2_LICENSE_NAME,
+            ExternalDependency.APACHE_2_LICENSE_URL,
+            "Reads the Parquet files written by Skyline-PRISM"
+        )
+    )
+    BuildUtils.addExternalDependency(
+        project,
+        new ExternalDependency(
+            "org.xerial.snappy:snappy-java:${snappyJavaVersion}",
+            "snappy-java",
+            "xerial.org",
+            "https://github.com/xerial/snappy-java",
+            ExternalDependency.APACHE_2_LICENSE_NAME,
+            ExternalDependency.APACHE_2_LICENSE_URL,
+            "Snappy decompression for the Parquet files written by Skyline-PRISM"
+        )
+    )
     BuildUtils.addLabKeyDependency(project: project, config: "modules", depProjectPath: ":server:modules:targetedms", depProjectConfig: "published", depExtension: "module")
 }

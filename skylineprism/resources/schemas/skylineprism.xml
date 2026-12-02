@@ -151,6 +151,27 @@
             </column>
         </columns>
     </table>
+    <table tableName="ProteinAbundance" tableDbType="TABLE">
+        <description>The abundance of one protein group in one sample, on the linear scale. One cell of corrected_proteins.parquet.</description>
+        <columns>
+            <column columnName="Id"/>
+            <column columnName="ProteinGroupId">
+                <fk>
+                    <fkColumnName>Id</fkColumnName>
+                    <fkDbSchema>skylineprism</fkDbSchema>
+                    <fkTable>ProteinGroup</fkTable>
+                </fk>
+            </column>
+            <column columnName="SampleId">
+                <fk>
+                    <fkColumnName>Id</fkColumnName>
+                    <fkDbSchema>skylineprism</fkDbSchema>
+                    <fkTable>Sample</fkTable>
+                </fk>
+            </column>
+            <column columnName="Value"/>
+        </columns>
+    </table>
     <table tableName="Contrast" tableDbType="TABLE">
         <description>A differential analysis of an analysis run.</description>
         <titleColumn>Name</titleColumn>

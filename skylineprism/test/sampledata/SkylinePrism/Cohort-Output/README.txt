@@ -11,4 +11,6 @@ directories to Cohort-Output/quant before it imports.
 - quant-trend-over-Week is a trend. Skyline-PRISM writes no differential_values.csv for a trend and leaves the
   earlier one in place
 
+corrected_proteins.parquet is the protein matrix as Skyline-PRISM wrote it, 51 protein groups by 192 samples.
+
 The host and the paths in parameters.json and quant_parameters.json were replaced with placeholders.

@@ -104,6 +104,21 @@ CREATE TABLE skylineprism.ProteinGroup
     CONSTRAINT UQ_ProteinGroup_AnalysisRun_PrismGroupId UNIQUE (AnalysisRunId, PrismGroupId)
 );
 
+-- One cell of corrected_proteins.parquet. Value is on the linear scale.
+CREATE TABLE skylineprism.ProteinAbundance
+(
+    Id BIGSERIAL NOT NULL,
+    ProteinGroupId INT NOT NULL,
+    SampleId INT NOT NULL,
+    Value DOUBLE PRECISION,
+
+    CONSTRAINT PK_ProteinAbundance PRIMARY KEY (Id),
+    CONSTRAINT FK_ProteinAbundance_ProteinGroup FOREIGN KEY (ProteinGroupId) REFERENCES skylineprism.ProteinGroup (Id) ON DELETE CASCADE,
+    CONSTRAINT FK_ProteinAbundance_Sample FOREIGN KEY (SampleId) REFERENCES skylineprism.Sample (Id) ON DELETE CASCADE
+);
+CREATE INDEX IX_ProteinAbundance_ProteinGroupId ON skylineprism.ProteinAbundance (ProteinGroupId);
+CREATE INDEX IX_ProteinAbundance_SampleId ON skylineprism.ProteinAbundance (SampleId);
+
 -- One differential analysis of a run. Skyline-PRISM keeps only the latest one in the quant directory.
 CREATE TABLE skylineprism.Contrast
 (
