@@ -65,6 +65,7 @@ public class SkylinePrismSchema extends UserSchema
     private static final String COL_NAME = "Name";
     private static final String COL_FEATURE_ID = "FeatureId";
     public static final String COL_SKYLINE_PROTEIN = "SkylineProtein";
+    public static final String COL_ABS_LOG2FC = "AbsLog2Fc";
     public static final String COL_SKYLINE_DOCUMENT = "SkylineDocument";
     private static final String PARAM_ID = "id";
 
@@ -140,6 +141,12 @@ public class SkylinePrismSchema extends UserSchema
                     List.of(toContrast(), toAnalysisRun()));
             setDetailsURL(table, COL_FEATURE_ID, SkylinePrismController.ShowFeatureAction.class);
             setDetailsURL(table, COL_CONTRAST_ID, SkylinePrismController.ShowContrastAction.class, COL_CONTRAST_ID);
+            // Skyline-PRISM's hit rule tests the size of the change in either direction, and a grid filter takes one column.
+            ExprColumn absLog2Fc = new ExprColumn(table, COL_ABS_LOG2FC, new SQLFragment("ABS(" + ExprColumn.STR_TABLE_ALIAS + ".Log2Fc)"),
+                    JdbcType.DOUBLE);
+            absLog2Fc.setLabel("Absolute Log2 Fc");
+            absLog2Fc.setHidden(true);
+            table.addColumn(absLog2Fc);
             addTargetedMSLink(table, COL_SKYLINE_PROTEIN, "Skyline Protein", TARGETEDMS_PROTEIN_ACTION,
                     SkylinePrismManager.skylineProteinSql(ExprColumn.STR_TABLE_ALIAS, "Id"),
                     SkylinePrismManager.skylineProteinSql(ExprColumn.STR_TABLE_ALIAS, "Label"));

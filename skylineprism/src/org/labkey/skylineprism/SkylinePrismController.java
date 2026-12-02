@@ -35,6 +35,10 @@ import org.labkey.api.pipeline.PipelineService;
 import org.labkey.api.pipeline.PipelineUrls;
 import org.labkey.api.pipeline.PipelineValidationException;
 import org.labkey.api.pipeline.browse.PipelinePathForm;
+import org.labkey.api.data.CompareType;
+import org.labkey.api.data.SimpleFilter;
+import org.labkey.api.data.Sort;
+import org.labkey.api.data.TableSelector;
 import org.labkey.api.query.FieldKey;
 import org.labkey.api.query.QuerySettings;
 import org.labkey.api.query.QueryView;
@@ -260,18 +264,26 @@ public class SkylinePrismController extends SpringActionController
             contrastView.setTitle(_contrast.name());
             VBox view = new VBox(contrastView);
 
+            Double alpha = PrismOutputParser.parseCommandOption(_contrast.parameters(), OPTION_ALPHA);
+            Double minLog2Fc = PrismOutputParser.parseCommandOption(_contrast.parameters(), OPTION_MIN_LOG2FC);
+            boolean rawP = PrismOutputParser.hasCommandFlag(_contrast.parameters(), FLAG_RAW_P);
             JspView<VolcanoPlotBean> plot = new JspView<>("/org/labkey/skylineprism/view/volcanoPlot.jsp",
                     new VolcanoPlotBean(_contrast.id(), _contrast.name(), design.foldChangeLabel(), new JSONObject()
-                            .put("alpha", PrismOutputParser.parseCommandOption(_contrast.parameters(), OPTION_ALPHA))
-                            .put("minLog2Fc", PrismOutputParser.parseCommandOption(_contrast.parameters(), OPTION_MIN_LOG2FC))
-                            .put("rawP", PrismOutputParser.hasCommandFlag(_contrast.parameters(), FLAG_RAW_P))
+                            .put("alpha", alpha)
+                            .put("minLog2Fc", minLog2Fc)
+                            .put("rawP", rawP)
                             .put("corrected", !CORRECTION_NONE.equalsIgnoreCase(_contrast.correction()))));
             plot.setTitle("Differential abundance");
             view.addView(plot);
 
+            if (alpha != null && alpha > 0)
+            {
+                view.addView(hitsView(schema, alpha, minLog2Fc, rawP, errors));
+            }
+
             QueryView results = filteredQueryView(schema, SkylinePrismSchema.TABLE_DIFFERENTIAL_RESULT, "Results", FIELD_CONTRAST_ID,
                     _contrast.id(), errors);
-            results.setTitle("Results");
+            results.setTitle("All Results");
             view.addView(results);
 
             String higherIn = design.higherIn(_contrast.headerLines());
@@ -285,6 +297,37 @@ public class SkylinePrismController extends SpringActionController
             terms.setTitle("Enrichment Terms");
             view.addView(terms);
             return view;
+        }
+
+        /**
+         * The results of the contrast that are hits by Skyline-PRISM's rule, the most significant first. A result is a
+         * hit when its p-value is below alpha and its absolute log2 fold change is at least minLog2Fc. The p-value is
+         * the adjusted one unless rawP is true.
+         */
+        private WebPartView<?> hitsView(SkylinePrismSchema schema, double alpha, @Nullable Double minLog2Fc, boolean rawP, BindException errors)
+        {
+            FieldKey pValue = FieldKey.fromParts(rawP ? "PValue" : "AdjPValue");
+            SimpleFilter hitFilter = new SimpleFilter(FIELD_CONTRAST_ID, _contrast.id());
+            hitFilter.addCondition(pValue, alpha, CompareType.LT);
+            if (minLog2Fc != null && minLog2Fc > 0)
+            {
+                hitFilter.addCondition(FieldKey.fromParts(SkylinePrismSchema.COL_ABS_LOG2FC), minLog2Fc, CompareType.GTE);
+            }
+            long hitCount = new TableSelector(schema.getTableOrThrow(SkylinePrismSchema.TABLE_DIFFERENTIAL_RESULT), hitFilter, null).getRowCount();
+            String title = "Significant hits (" + hitCount + (_contrast.testedCount() == null ? "" : " of " + _contrast.testedCount() + " tested") + ")";
+            if (hitCount == 0)
+            {
+                HtmlView none = new HtmlView(P(StringUtils.isBlank(_contrast.hitRule()) ? "No feature is a hit." : "No feature met " + _contrast.hitRule() + "."));
+                none.setTitle(title);
+                return none;
+            }
+            QuerySettings settings = schema.getSettings(getViewContext(), "Hits", SkylinePrismSchema.TABLE_DIFFERENTIAL_RESULT);
+            settings.getBaseFilter().addAllClauses(hitFilter);
+            settings.setBaseSort(new Sort(pValue));
+            QueryView hits = schema.createView(getViewContext(), settings, errors);
+            hits.setShowDetailsColumn(false);
+            hits.setTitle(title);
+            return hits;
         }
 
         @Override
