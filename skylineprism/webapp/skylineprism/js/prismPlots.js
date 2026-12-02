@@ -372,6 +372,159 @@ if (!LABKEY.skylineprism) {
         });
     };
 
+    // The number of terms, the order, the shortened names, the p-value floor and the colors follow the enrichment bar
+    // charts of Skyline-PRISM's quant report.
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+    const ENRICHMENT_TOP_TERMS = 15;
+    const TERM_NAME_LENGTH = 45;
+    const POOLED_COLOR = '#2ca02c';
+    const BAR_HEIGHT = 26;
+    const BAR_GAP = 10;
+    const TERM_FONT_SIZE = 14;
+    // The directions in display order. Terms with no direction are from one list of every hit.
+    const ENRICHMENT_DIRECTIONS = [
+        {key: 'up', color: UP_COLOR, phrase: 'higher in'},
+        {key: 'down', color: DOWN_COLOR, phrase: 'lower in'},
+        {key: 'pooled', color: POOLED_COLOR, phrase: null}
+    ];
+
+    function svgElement(name, attributes, text) {
+        const el = document.createElementNS(SVG_NS, name);
+        Object.keys(attributes || {}).forEach(function(key) {
+            el.setAttribute(key, attributes[key]);
+        });
+        if (text !== undefined) {
+            el.textContent = text;
+        }
+        return el;
+    }
+
+    /** The step between axis ticks that gives at most about 12 ticks. */
+    function tickStep(max) {
+        const steps = [1, 2, 5, 10, 20, 50, 100];
+        for (let i = 0; i < steps.length; i++) {
+            if (max / steps[i] <= 12) {
+                return steps[i];
+            }
+        }
+        return 100;
+    }
+
+    /**
+     * One horizontal bar per term, the most significant at the top. -log10 of the p-value on the x-axis.
+     * terms - [{name, source, termId, p, fold, size}], most significant first
+     */
+    function enrichmentBarChart(terms, color, width, description) {
+        const longest = Math.max.apply(null, terms.map(function(t) { return Math.min(t.name.length, TERM_NAME_LENGTH); }));
+        const left = Math.min(Math.round(width * 0.5), Math.round(longest * TERM_FONT_SIZE * 0.56) + 20);
+        const right = 25;
+        const top = 10;
+        const axisHeight = 60;
+        const plotHeight = terms.length * (BAR_HEIGHT + BAR_GAP) + BAR_GAP;
+        const values = terms.map(function(t) { return -Math.log10(Math.max(t.p, MIN_P_VALUE)); });
+        const step = tickStep(Math.max.apply(null, values));
+        const maxX = Math.max(step, Math.ceil(Math.max.apply(null, values) / step) * step);
+        const plotWidthPx = width - left - right;
+        function x(value) {
+            return left + value / maxX * plotWidthPx;
+        }
+        const svg = svgElement('svg', {width: width, height: top + plotHeight + axisHeight, role: 'img', 'aria-label': description});
+        for (let tick = 0; tick <= maxX; tick += step) {
+            svg.appendChild(svgElement('line', {x1: x(tick), y1: top, x2: x(tick), y2: top + plotHeight, stroke: '#e6e6e6', 'stroke-width': 1}));
+            svg.appendChild(svgElement('line', {x1: x(tick), y1: top + plotHeight, x2: x(tick), y2: top + plotHeight + 6, stroke: '#000000', 'stroke-width': 1.5}));
+            svg.appendChild(svgElement('text', {x: x(tick), y: top + plotHeight + 24, 'text-anchor': 'middle', 'font-size': TERM_FONT_SIZE}, String(tick)));
+        }
+        terms.forEach(function(term, i) {
+            const y = top + BAR_GAP + i * (BAR_HEIGHT + BAR_GAP);
+            const hover = term.name + '\n' + [term.source, term.termId].filter(Boolean).join(' ')
+                    + '\np-value: ' + formatNumber(term.p)
+                    + (isNumber(term.fold) ? '\nfold enrichment: ' + formatNumber(term.fold) : '')
+                    + (isNumber(term.size) ? '\ngenes: ' + term.size : '');
+            const shortName = term.name.length <= TERM_NAME_LENGTH ? term.name : term.name.substring(0, TERM_NAME_LENGTH - 1) + '...';
+            const label = svgElement('text', {x: left - 10, y: y + BAR_HEIGHT / 2 + TERM_FONT_SIZE * 0.35, 'text-anchor': 'end',
+                'font-size': TERM_FONT_SIZE}, shortName);
+            label.appendChild(svgElement('title', {}, hover));
+            svg.appendChild(label);
+            const bar = svgElement('rect', {x: left, y: y, width: Math.max(1, x(values[i]) - left), height: BAR_HEIGHT, fill: color,
+                stroke: '#222222', 'stroke-width': 1});
+            bar.appendChild(svgElement('title', {}, hover));
+            svg.appendChild(bar);
+        });
+        svg.appendChild(svgElement('line', {x1: left, y1: top, x2: left, y2: top + plotHeight, stroke: '#000000', 'stroke-width': 2}));
+        svg.appendChild(svgElement('line', {x1: left, y1: top + plotHeight, x2: width - right, y2: top + plotHeight, stroke: '#000000', 'stroke-width': 2}));
+        svg.appendChild(svgElement('text', {x: left + plotWidthPx / 2, y: top + plotHeight + 50, 'text-anchor': 'middle',
+            'font-size': TERM_FONT_SIZE + 2, 'font-weight': 'bold'}, '-log10 p (g:SCS)'));
+        return svg;
+    }
+
+    /**
+     * The enrichment terms of one contrast as bar charts, one chart for each direction that has terms. The most
+     * significant terms of a direction are in its chart, and every term is in the Enrichment Terms grid.
+     * config.renderTo - the id of the element to draw into
+     * config.messageId - the id of the status element for messages
+     * config.contrastId - the Id of the Contrast row
+     * config.contrastName - the name of the contrast
+     * config.higherIn - what a positive change is higher in, or null if that is not known
+     */
+    LABKEY.skylineprism.renderEnrichmentPlots = function(config) {
+        LABKEY.Query.selectRows({
+            schemaName: 'skylineprism',
+            queryName: 'EnrichmentTerm',
+            columns: 'Id,Direction,Source,TermId,TermName,PValue,FoldEnrichment,IntersectionSize',
+            filterArray: [LABKEY.Filter.create('ContrastId', config.contrastId)],
+            sort: 'PValue,Id',
+            maxRows: -1,
+            requiredVersion: 9.1,
+            success: function(response) {
+                const container = document.getElementById(config.renderTo);
+                const byDirection = {};
+                response.rows.forEach(function(row) {
+                    if (!isNumber(row.PValue.value) || !row.TermName.value) {
+                        return;
+                    }
+                    const direction = row.Direction.value === 'up' || row.Direction.value === 'down' ? row.Direction.value : 'pooled';
+                    (byDirection[direction] = byDirection[direction] || []).push({
+                        name: String(row.TermName.value),
+                        source: row.Source.value,
+                        termId: row.TermId.value,
+                        p: row.PValue.value,
+                        fold: row.FoldEnrichment.value,
+                        size: row.IntersectionSize.value
+                    });
+                });
+                const width = plotWidth(config.renderTo);
+                let charts = 0;
+                ENRICHMENT_DIRECTIONS.forEach(function(direction) {
+                    const terms = byDirection[direction.key];
+                    if (!terms) {
+                        return;
+                    }
+                    // "Higher in Treated" when the direction and what it is higher in are both known.
+                    let name = null;
+                    if (direction.phrase !== null) {
+                        name = config.higherIn ? direction.phrase + ' ' + config.higherIn
+                                : (direction.key === 'up' ? 'positive change' : 'negative change');
+                    }
+                    const count = terms.length + (terms.length === 1 ? ' term' : ' terms');
+                    const heading = document.createElement('h4');
+                    heading.textContent = name === null ? 'Enriched terms (' + terms.length + ')'
+                            : name.charAt(0).toUpperCase() + name.substring(1) + ': ' + count;
+                    container.appendChild(heading);
+                    const shown = terms.slice(0, ENRICHMENT_TOP_TERMS);
+                    const description = 'Bar chart of the ' + shown.length + ' most significant enriched terms'
+                            + (name === null ? '' : ', ' + name) + ', of ' + config.contrastName
+                            + '. Every term is in the Enrichment Terms grid below.';
+                    container.appendChild(enrichmentBarChart(shown, direction.color, width, description));
+                    charts++;
+                });
+                showMessage(config, charts === 0 ? 'No enrichment terms were imported for this contrast.' : '', false);
+            },
+            failure: function(error) {
+                showMessage(config, 'The enrichment terms could not be loaded. ' + (error && error.exception ? error.exception : ''), false);
+            }
+        });
+    };
+
     /**
      * The per-sample abundances of one feature in one contrast, one column of points per arm.
      * config.renderTo - the id of the element to draw into

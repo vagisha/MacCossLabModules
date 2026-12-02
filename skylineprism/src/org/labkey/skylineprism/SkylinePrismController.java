@@ -74,6 +74,8 @@ import java.util.Date;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static org.labkey.api.util.DOM.A;
 import static org.labkey.api.util.DOM.Attribute.href;
@@ -117,6 +119,8 @@ public class SkylinePrismController extends SpringActionController
     private static final String FLAG_RAW_P = "--raw-p";
     // The value of "correction" in quant_parameters.json when no multiple-testing correction ran.
     private static final String CORRECTION_NONE = "none";
+    // The value of "enrichment_direction" in quant_parameters.json when the hits were submitted as two lists.
+    private static final String ENRICHMENT_SEPARATE = "separate";
     private static final String PARAM_ID = "id";
     private static final String FIELDS_TABLE_CLASS = "lk-fields-table";
     private static final String LABEL_CLASS = "labkey-form-label";
@@ -269,6 +273,12 @@ public class SkylinePrismController extends SpringActionController
                     _contrast.id(), errors);
             results.setTitle("Results");
             view.addView(results);
+
+            String higherIn = design.higherIn(_contrast.headerLines());
+            JspView<EnrichmentPlotBean> enrichment = new JspView<>("/org/labkey/skylineprism/view/enrichmentPlot.jsp",
+                    new EnrichmentPlotBean(_contrast.id(), _contrast.name(), higherIn, enrichmentNote(_contrast.parameters(), higherIn)));
+            enrichment.setTitle("Functional enrichment (g:Profiler)");
+            view.addView(enrichment);
 
             QueryView terms = filteredQueryView(schema, SkylinePrismSchema.TABLE_ENRICHMENT_TERM, "EnrichmentTerms", FIELD_CONTRAST_ID,
                     _contrast.id(), errors);
@@ -448,6 +458,44 @@ public class SkylinePrismController extends SpringActionController
      */
     public record VolcanoPlotBean(int contrastId, String contrastName, String xLabel, JSONObject rule) {}
 
+    /**
+     * The bean of enrichmentPlot.jsp. higherIn is what a positive change is higher in, or null if that is not known.
+     * note says how the enrichment was run, or is null when quant_parameters.json does not say that it was run.
+     */
+    public record EnrichmentPlotBean(int contrastId, String contrastName, @Nullable String higherIn, @Nullable String note) {}
+
+    /**
+     * How Skyline-PRISM ran the enrichment, from quant_parameters.json. The organism, the sources and whether the hits
+     * were submitted as one list or as two.
+     * @return the text, or null if the file does not say that enrichment was enabled
+     */
+    static @Nullable String enrichmentNote(@Nullable String json, @Nullable String higherIn)
+    {
+        JSONObject parameters = json == null ? null : new JSONObject(json);
+        if (parameters == null || !parameters.optBoolean("enrichment_enabled", false))
+        {
+            return null;
+        }
+        StringBuilder note = new StringBuilder();
+        String organism = parameters.optString("enrichment_organism", null);
+        note.append(StringUtils.isBlank(organism) ? "The g:Profiler organism was not recorded." : "g:Profiler organism " + organism + ".");
+        List<String> sources = ContrastDesign.strings(parameters.optJSONArray("enrichment_sources"));
+        if (!sources.isEmpty())
+        {
+            note.append(" Sources ").append(String.join(", ", sources)).append(".");
+        }
+        if (ENRICHMENT_SEPARATE.equalsIgnoreCase(parameters.optString("enrichment_direction", null)))
+        {
+            note.append(" Hits with a positive and a negative change").append(higherIn == null ? "" : ", higher and lower in " + higherIn + ",")
+                    .append(" were submitted as two lists, so each term says which way its genes moved.");
+        }
+        else
+        {
+            note.append(" Every hit was submitted as one list, whichever way it moved.");
+        }
+        return note.toString();
+    }
+
     /** The bean of abundancePlot.jsp. Each point has the arm, the sample and the value. */
     public record AbundancePlotBean(String featureName, String contrastName, JSONArray points, List<String> arms, String xLabel) {}
 
@@ -457,6 +505,9 @@ public class SkylinePrismController extends SpringActionController
      */
     record ContrastDesign(@Nullable String groupBy, @NotNull List<String> groupA, @NotNull List<String> groupB, @Nullable String trendOver)
     {
+        // The header line of a trend, for example "# trend: Week from 0 to 8 (span 8); ...". Group 1 is the largest value.
+        private static final Pattern TREND_RANGE = Pattern.compile("(?m)^# trend: .+ from \\S+ to (\\S+)");
+
         static ContrastDesign parse(@Nullable String json)
         {
             JSONObject contrast = json == null ? null : new JSONObject(json).optJSONObject("contrast");
@@ -468,7 +519,7 @@ public class SkylinePrismController extends SpringActionController
                     strings(contrast.optJSONArray("group_b")), contrast.optString("trend_over", null));
         }
 
-        private static List<String> strings(@Nullable JSONArray array)
+        static List<String> strings(@Nullable JSONArray array)
         {
             List<String> values = new ArrayList<>();
             for (int i = 0; array != null && i < array.length(); i++)
@@ -490,6 +541,22 @@ public class SkylinePrismController extends SpringActionController
                 return "log2 change across " + trendOver;
             }
             return groupA.isEmpty() ? "log2 fold change" : "log2 fold change, " + String.join(" + ", groupB) + " vs " + String.join(" + ", groupA);
+        }
+
+        /**
+         * What a positive change is higher in, as Skyline-PRISM names it in the quant report. Arm B of a two-arm
+         * contrast. For a trend, the largest value of the trend column.
+         * @param headerLines the lines that start with # in differential.csv. The one for a trend gives the column's range
+         * @return the name, or null if the design or the header lines do not give one
+         */
+        @Nullable String higherIn(@Nullable String headerLines)
+        {
+            if (isTrend())
+            {
+                Matcher matcher = headerLines == null ? null : TREND_RANGE.matcher(headerLines);
+                return matcher != null && matcher.find() ? matcher.group(1) : null;
+            }
+            return groupB.isEmpty() ? null : String.join(" + ", groupB);
         }
 
         /** Arm A first. */
