@@ -74,6 +74,7 @@ import org.springframework.web.servlet.ModelAndView;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.text.DecimalFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
@@ -120,6 +121,13 @@ public class SkylinePrismController extends SpringActionController
     private static final String TEXT_LINK_CLASS = "labkey-text-link";
     // A long line of preformatted text wraps at the width of the page, and a path with no spaces can break anywhere.
     private static final String WRAP_STYLE = "white-space: pre-wrap; overflow-wrap: anywhere";
+    /** The format of the means in the results grids. */
+    private static final String ABUNDANCE_FORMAT = "0.##";
+
+    private static String formatAbundance(@Nullable Double value)
+    {
+        return value == null ? "" : new DecimalFormat(ABUNDANCE_FORMAT).format(value);
+    }
     private static final String REGION_HITS = "Hits";
     private static final String REGION_RESULTS = "Results";
     private static final int GRID_PAGE_SIZE = 20;
@@ -504,7 +512,7 @@ public class SkylinePrismController extends SpringActionController
                                 THEAD(TR(TH(at(scope, "col"), "Sample"), TH(at(scope, "col"), StringUtils.defaultString(design.groupBy(), "Arm")),
                                         TH(at(scope, "col"), "Abundance"))),
                                 TBODY(points.stream().map(p -> TR(TD(p.replicateName()), TD(design.armOf(p.groupValue())),
-                                        TD(p.value() == null ? "" : String.valueOf(p.value()))))))));
+                                        TD(formatAbundance(p.value()))))))));
                 VBox plotAndTable = new VBox(plot, table);
                 plotAndTable.setTitle("Per-Sample Values");
                 plotAndTable.setFrame(WebPartView.FrameType.PORTAL);
@@ -541,7 +549,7 @@ public class SkylinePrismController extends SpringActionController
                     continue;
                 }
                 json.put(new JSONObject().put("x", x).put("sample", p.replicateName()).put("value", p.value()));
-                rows.add(TR(TD(p.replicateName()), TD(p.groupValue()), TD(String.valueOf(p.value()))));
+                rows.add(TR(TD(p.replicateName()), TD(p.groupValue()), TD(formatAbundance(p.value()))));
             }
             if (json.isEmpty())
             {
