@@ -96,6 +96,7 @@ public class SkylinePrismModule extends DefaultModule
     {
         return Set.of(
                 PrismImporter.IntegrationTestCase.class,
+                SkylinePrismManager.TestCase.class,
                 PrismParquetReader.TestCase.class
         );
     }

@@ -18,6 +18,8 @@ package org.labkey.skylineprism;
 
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.junit.Assert;
+import org.junit.Test;
 import org.labkey.api.data.Container;
 import org.labkey.api.data.DbSchema;
 import org.labkey.api.data.DbSchemaType;
@@ -49,8 +51,11 @@ public class SkylinePrismManager
     private static final String TARGETEDMS_REPLICATE = "Replicate";
     private static final String TARGETEDMS_PEPTIDE_GROUP = "PeptideGroup";
     private static final String TARGETEDMS_PROTEIN = "Protein";
-    private static final String SKY_ZIP_EXTENSION = ".sky.zip";
-    private static final String SKY_EXTENSION = ".sky";
+    // The extension of a Skyline document's file name.
+    private static final String DOCUMENT_EXTENSION_PATTERN = "\\.sky(\\.zip)?$";
+    // The end of the file name of a document uploaded from Skyline, which adds the date and time of the upload to the
+    // name, as in Study_2026-01-31_14-05-59.sky.zip.
+    private static final String UPLOADED_DOCUMENT_PATTERN = "_[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}-[0-9]{2}\\.sky\\.zip$";
 
     private SkylinePrismManager()
     {
@@ -247,8 +252,8 @@ public class SkylinePrismManager
 
     /**
      * SQL for a column of the targetedms peptide group that has a protein whose accession is one of the accessions in a
-     * DifferentialResult row's Accession, which joins them with " / ". The group is in the run's folder, and a group in a
-     * document the run was computed from comes first.
+     * DifferentialResult row's Accession, which joins them with " / ". The group is in the run's folder. A group in a
+     * document the run was computed from comes first, and of several such groups the newest.
      * @param resultAlias the alias of the DifferentialResult table
      * @param column the column of targetedms.PeptideGroup to select, aliased G
      */
@@ -263,7 +268,7 @@ public class SkylinePrismManager
                 .append(" WHERE TR.Container = PR.Container AND TR.Deleted = ?").add(false)
                 .append(" AND P.Accession = ANY(string_to_array(" + resultAlias + ".Accession, ?))").add(ACCESSION_SEPARATOR)
                 .append(" ORDER BY ").append(documentMatch(new SQLFragment("TR.FileName"), new SQLFragment("PR.Id")))
-                .append(" DESC, G.Id LIMIT 1)");
+                .append(" DESC, G.Id DESC LIMIT 1)");
     }
 
     /**
@@ -280,8 +285,7 @@ public class SkylinePrismManager
                 .append(" INNER JOIN ").append(getTableInfoAnalysisRun(), "PR").append(" ON PR.Id = " + sampleAlias + ".AnalysisRunId")
                 .append(" WHERE TR.Container = PR.Container AND TR.Deleted = ?").add(false)
                 .append(" AND TP.Name = " + sampleAlias + ".ReplicateName")
-                .append(" AND TR.FileName IN (" + sampleAlias + ".SourceDocument || ?, " + sampleAlias + ".SourceDocument || ?)")
-                .add(SKY_ZIP_EXTENSION).add(SKY_EXTENSION)
+                .append(" AND ").append(isDocumentSql(new SQLFragment("TR.FileName"), new SQLFragment(sampleAlias + ".SourceDocument")))
                 .append(" ORDER BY TR.Id DESC LIMIT 1)");
     }
 
@@ -290,12 +294,49 @@ public class SkylinePrismManager
     {
         return new SQLFragment("EXISTS (SELECT 1 FROM ").append(getTableInfoAnalysisInput(), "AI")
                 .append(" WHERE AI.AnalysisRunId = ").append(runId)
-                .append(" AND ").append(fileName).append(" IN (AI.DocumentName || ?, AI.DocumentName || ?))")
-                .add(SKY_ZIP_EXTENSION).add(SKY_EXTENSION);
+                .append(" AND ").append(isDocumentSql(fileName, new SQLFragment("AI.DocumentName"))).append(")");
+    }
+
+    /**
+     * SQL that is true when fileName is the file name of the Skyline document named documentName. The file name is the
+     * document's name and .sky or .sky.zip. A document uploaded from Skyline also has the date and time of the upload
+     * between the two, and matches with or without them.
+     */
+    static SQLFragment isDocumentSql(SQLFragment fileName, SQLFragment documentName)
+    {
+        return new SQLFragment("(").append(documentName).append(" IN (regexp_replace(").append(fileName).append(", ?, ''), regexp_replace(")
+                .add(DOCUMENT_EXTENSION_PATTERN).append(fileName).append(", ?, '')))").add(UPLOADED_DOCUMENT_PATTERN);
     }
 
     private static TableInfo targetedMSTable(String name)
     {
         return DbSchema.get(TARGETEDMS_SCHEMA, DbSchemaType.Module).getTable(name);
+    }
+
+    public static class TestCase extends Assert
+    {
+        private static boolean isDocument(String fileName, String documentName)
+        {
+            SQLFragment sql = new SQLFragment("SELECT CASE WHEN ")
+                    .append(isDocumentSql(new SQLFragment("?").add(fileName), new SQLFragment("?").add(documentName)))
+                    .append(" THEN 1 ELSE 0 END");
+            return new SqlSelector(getSchema(), sql).getObject(Integer.class) == 1;
+        }
+
+        @Test
+        public void testIsDocumentSql()
+        {
+            assertTrue("A shared document should match its name", isDocument("Study.sky.zip", "Study"));
+            assertTrue("A document that is not shared should match its name", isDocument("Study.sky", "Study"));
+            assertTrue("A document uploaded from Skyline should match without the date and time of the upload",
+                    isDocument("Study_2026-01-31_14-05-59.sky.zip", "Study"));
+            assertTrue("A document whose own name ends in a date and time should match that name",
+                    isDocument("Study_2026-01-31_14-05-59.sky.zip", "Study_2026-01-31_14-05-59"));
+            assertTrue("A dot in the name should be kept", isDocument("Plate.1_2026-01-31_14-05-59.sky.zip", "Plate.1"));
+            assertFalse("Another document should not match", isDocument("Study2.sky.zip", "Study"));
+            assertFalse("A name that only starts with the document's name should not match", isDocument("Study_rerun.sky.zip", "Study"));
+            assertFalse("A date without a time is not what Skyline adds", isDocument("Study_2026-01-31.sky.zip", "Study"));
+            assertFalse("A file that is not a Skyline document should not match", isDocument("Study.parquet", "Study"));
+        }
     }
 }
