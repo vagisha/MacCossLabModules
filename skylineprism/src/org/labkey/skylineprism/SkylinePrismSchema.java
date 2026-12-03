@@ -34,12 +34,14 @@ import org.labkey.api.query.UserSchema;
 import org.labkey.api.security.User;
 import org.labkey.api.view.ActionURL;
 import org.springframework.web.servlet.mvc.Controller;
+import org.labkey.skylineprism.query.ContrastListDisplayColumn;
 import org.labkey.skylineprism.query.GeneListDisplayColumn;
 import org.labkey.skylineprism.query.SkylinePrismTable;
 import org.labkey.skylineprism.query.SkylinePrismTable.ParentJoin;
 
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Stream;
 
 public class SkylinePrismSchema extends UserSchema
 {
@@ -68,6 +70,7 @@ public class SkylinePrismSchema extends UserSchema
     public static final String COL_SKYLINE_PROTEIN = "SkylineProtein";
     public static final String COL_ABS_LOG2FC = "AbsLog2Fc";
     private static final String COL_GENES = "Genes";
+    private static final String COL_CONTRASTS = "Contrasts";
     public static final String COL_SKYLINE_DOCUMENT = "SkylineDocument";
     private static final String PARAM_ID = "id";
 
@@ -103,6 +106,15 @@ public class SkylinePrismSchema extends UserSchema
         {
             SkylinePrismTable table = new SkylinePrismTable(SkylinePrismManager.getTableInfoAnalysisRun(), this, cf, List.of());
             setDetailsURL(table, COL_NAME, SkylinePrismController.ShowRunAction.class);
+            // The run's Id again, displayed as the list of the run's contrasts.
+            var contrasts = table.wrapColumn(COL_CONTRASTS, table.getRealTable().getColumn(COL_ID));
+            contrasts.setLabel(COL_CONTRASTS);
+            contrasts.setHidden(false);
+            contrasts.setKeyField(false);
+            contrasts.setDisplayColumnFactory(ContrastListDisplayColumn::new);
+            table.addColumn(contrasts);
+            table.setDefaultVisibleColumns(Stream.of(COL_NAME, "PrismVersion", "ProcessingDate", "SampleCount", "ProteinGroupCount",
+                    COL_CONTRASTS, "Created").map(FieldKey::fromParts).toList());
             return table;
         }
         if (TABLE_ANALYSIS_INPUT.equalsIgnoreCase(name))

@@ -17,87 +17,76 @@
 package org.labkey.skylineprism.view;
 
 import org.jetbrains.annotations.NotNull;
-import org.labkey.api.data.Container;
-import org.labkey.api.util.DOM.Renderable;
-import org.labkey.api.util.DateUtil;
+import org.jetbrains.annotations.Nullable;
+import org.labkey.api.data.ActionButton;
+import org.labkey.api.data.ButtonBar;
+import org.labkey.api.data.DataRegion;
+import org.labkey.api.data.Sort;
+import org.labkey.api.query.QuerySettings;
+import org.labkey.api.query.QueryView;
+import org.labkey.api.security.permissions.DeletePermission;
+import org.labkey.api.util.HtmlString;
 import org.labkey.api.view.ActionURL;
 import org.labkey.api.view.BaseWebPartFactory;
-import org.labkey.api.view.HtmlView;
+import org.labkey.api.view.DataView;
 import org.labkey.api.view.Portal;
 import org.labkey.api.view.ViewContext;
 import org.labkey.api.view.WebPartView;
 import org.labkey.skylineprism.SkylinePrismController;
-import org.labkey.skylineprism.SkylinePrismManager;
-import org.labkey.skylineprism.model.PrismContrast;
-import org.labkey.skylineprism.model.PrismRun;
+import org.labkey.skylineprism.SkylinePrismSchema;
+import org.springframework.validation.Errors;
 
-import java.util.List;
-
-import static org.labkey.api.util.DOM.A;
-import static org.labkey.api.util.DOM.Attribute.href;
-import static org.labkey.api.util.DOM.Attribute.scope;
-import static org.labkey.api.util.DOM.DIV;
-import static org.labkey.api.util.DOM.LI;
-import static org.labkey.api.util.DOM.TABLE;
-import static org.labkey.api.util.DOM.TBODY;
-import static org.labkey.api.util.DOM.TD;
-import static org.labkey.api.util.DOM.TH;
-import static org.labkey.api.util.DOM.THEAD;
-import static org.labkey.api.util.DOM.TR;
-import static org.labkey.api.util.DOM.UL;
-import static org.labkey.api.util.DOM.at;
-import static org.labkey.api.util.DOM.cl;
-
-/** The folder's analysis runs, newest first, with links to their contrasts. */
-public class PrismRunsWebPart extends HtmlView
+/**
+ * A grid of the folder's analysis runs, newest first, with links to their contrasts. A user who can delete selects
+ * runs in the grid and deletes them with the Delete button.
+ */
+public class PrismRunsWebPart extends QueryView
 {
     public static final String NAME = "Skyline-PRISM Results";
+    private static final String DATA_REGION_NAME = "PrismRuns";
+    private static final String NO_RUNS_MESSAGE = "No Skyline-PRISM results to show. To import an output directory, select its "
+            + "parameters.json in the file browser, click Import Data, then choose Import PRISM results.";
+    private static final String CONFIRM_DELETE_ONE = "Delete the selected analysis run and its contrasts? The files in the file root are not deleted.";
+    private static final String CONFIRM_DELETE_MANY = "Delete the selected analysis runs and their contrasts? The files in the file root are not deleted.";
 
-    public PrismRunsWebPart(@NotNull Container container)
+    public PrismRunsWebPart(@NotNull ViewContext context, @Nullable Errors errors)
     {
-        super(NAME, render(container));
+        super(new SkylinePrismSchema(context.getUser(), context.getContainer()), null, errors);
+        QuerySettings settings = getSchema().getSettings(context, DATA_REGION_NAME, SkylinePrismSchema.TABLE_ANALYSIS_RUN);
+        settings.setBaseSort(new Sort("-ProcessingDate"));
+        setSettings(settings);
+        setTitle(NAME);
+        setFrame(FrameType.PORTAL);
+        setButtonBarPosition(DataRegion.ButtonBarPosition.TOP);
+        setShowDetailsColumn(false);
+        setShowUpdateColumn(false);
+        setShowInsertNewButton(false);
+        setShowImportDataButton(false);
+        setShowDeleteButton(false);
+        setShowRecordSelectors(context.getContainer().hasPermission(context.getUser(), DeletePermission.class));
     }
 
-    private static Renderable render(Container container)
+    @Override
+    protected void populateButtonBar(DataView view, ButtonBar bar)
     {
-        List<PrismRun> runs = SkylinePrismManager.getRuns(container);
-        if (runs.isEmpty())
-        {
-            return DIV("No Skyline-PRISM results have been imported into this folder. To import them, select the "
-                    + "parameters.json of an output directory in the file browser, click Import Data, then choose Import PRISM results.");
-        }
-        return TABLE(cl("labkey-data-region-legacy", "labkey-show-borders"),
-                THEAD(TR(
-                        TH(at(scope, "col"), "Analysis run"),
-                        TH(at(scope, "col"), "Skyline-PRISM version"),
-                        TH(at(scope, "col"), "Processing date"),
-                        TH(at(scope, "col"), "Samples"),
-                        TH(at(scope, "col"), "Protein groups"),
-                        TH(at(scope, "col"), "Contrasts"))),
-                TBODY(runs.stream().map(run -> TR(
-                        TD(A(at(href, url(SkylinePrismController.ShowRunAction.class, container, run.id())), run.name())),
-                        TD(run.prismVersion()),
-                        TD(run.processingDate() == null ? "" : DateUtil.formatDateTime(run.processingDate(), "yyyy-MM-dd HH:mm")),
-                        TD(run.sampleCount() == null ? "" : String.valueOf(run.sampleCount())),
-                        TD(run.proteinGroupCount() == null ? "" : String.valueOf(run.proteinGroupCount())),
-                        TD(contrasts(container, run.id()))))));
+        super.populateButtonBar(view, bar);
+        // The form of the grid is posted with the selected rows, and the action returns to the page the grid is on.
+        ActionURL url = new ActionURL(SkylinePrismController.DeleteRunAction.class, getContainer())
+                .addReturnUrl(getViewContext().getActionURL());
+        ActionButton delete = new ActionButton(url, "Delete");
+        delete.setActionType(ActionButton.Action.POST);
+        delete.setIconCls("trash");
+        delete.setDisplayPermission(DeletePermission.class);
+        delete.setRequiresSelection(true, CONFIRM_DELETE_ONE, CONFIRM_DELETE_MANY);
+        bar.add(delete);
     }
 
-    private static Renderable contrasts(Container container, int runId)
+    @Override
+    public DataView createDataView()
     {
-        List<PrismContrast> contrasts = SkylinePrismManager.getContrasts(runId);
-        if (contrasts.isEmpty())
-        {
-            return DIV("None");
-        }
-        return UL(contrasts.stream().map(contrast -> LI(
-                A(at(href, url(SkylinePrismController.ShowContrastAction.class, container, contrast.id())), contrast.name()),
-                contrast.featureLevel() == null ? "" : " (" + contrast.featureLevel() + ")")));
-    }
-
-    private static ActionURL url(Class<? extends org.springframework.web.servlet.mvc.Controller> action, Container container, int id)
-    {
-        return new ActionURL(action, container).addParameter("id", id);
+        DataView view = super.createDataView();
+        view.getDataRegion().setNoRowsMessage(HtmlString.of(NO_RUNS_MESSAGE));
+        return view;
     }
 
     public static class Factory extends BaseWebPartFactory
@@ -110,7 +99,7 @@ public class PrismRunsWebPart extends HtmlView
         @Override
         public WebPartView<?> getWebPartView(@NotNull ViewContext portalCtx, @NotNull Portal.WebPart webPart)
         {
-            return new PrismRunsWebPart(portalCtx.getContainer());
+            return new PrismRunsWebPart(portalCtx, null);
         }
     }
 }

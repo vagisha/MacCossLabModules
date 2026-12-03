@@ -28,6 +28,7 @@ import org.labkey.api.action.ApiUsageException;
 import org.labkey.api.action.ConfirmAction;
 import org.labkey.api.action.FormHandlerAction;
 import org.labkey.api.action.MutatingApiAction;
+import org.labkey.api.action.ReturnUrlForm;
 import org.labkey.api.action.SimpleViewAction;
 import org.labkey.api.action.SpringActionController;
 import org.labkey.api.pipeline.PipeRoot;
@@ -36,6 +37,7 @@ import org.labkey.api.pipeline.PipelineUrls;
 import org.labkey.api.pipeline.PipelineValidationException;
 import org.labkey.api.pipeline.browse.PipelinePathForm;
 import org.labkey.api.data.CompareType;
+import org.labkey.api.data.DataRegionSelection;
 import org.labkey.api.data.SimpleFilter;
 import org.labkey.api.data.Sort;
 import org.labkey.api.data.TableSelector;
@@ -67,6 +69,7 @@ import org.labkey.skylineprism.model.PrismContrast;
 import org.labkey.skylineprism.model.PrismResult;
 import org.labkey.skylineprism.model.PrismRun;
 import org.labkey.skylineprism.pipeline.PrismImportJob;
+import org.labkey.skylineprism.view.PrismRunsWebPart;
 import org.labkey.vfs.FileLike;
 import org.springframework.validation.BindException;
 import org.springframework.validation.Errors;
@@ -164,9 +167,7 @@ public class SkylinePrismController extends SpringActionController
         @Override
         public ModelAndView getView(Object form, BindException errors)
         {
-            SkylinePrismSchema schema = new SkylinePrismSchema(getUser(), getContainer());
-            QuerySettings settings = schema.getSettings(getViewContext(), "AnalysisRuns", SkylinePrismSchema.TABLE_ANALYSIS_RUN);
-            QueryView view = schema.createView(getViewContext(), settings, errors);
+            PrismRunsWebPart view = new PrismRunsWebPart(getViewContext(), errors);
             view.setTitle(PAGE_TITLE_RUNS);
             return view;
         }
@@ -583,46 +584,86 @@ public class SkylinePrismController extends SpringActionController
         }
     }
 
-    /** Deletes an analysis run and every row that belongs to it. The files in the file root are not touched. */
-    @RequiresPermission(DeletePermission.class)
-    public class DeleteRunAction extends ConfirmAction<IdForm>
+    /** The id of one analysis run, or the runs selected in a grid when there is no id. */
+    public static class DeleteRunsForm extends ReturnUrlForm
     {
-        private PrismRun _run;
+        private Integer _id;
+
+        public Integer getId()
+        {
+            return _id;
+        }
+
+        public void setId(Integer id)
+        {
+            _id = id;
+        }
+    }
+
+    /**
+     * Deletes one analysis run, or the runs selected in a grid, and every row that belongs to them. The files in the
+     * file root are not touched.
+     */
+    @RequiresPermission(DeletePermission.class)
+    public class DeleteRunAction extends ConfirmAction<DeleteRunsForm>
+    {
+        private final List<PrismRun> _runs = new ArrayList<>();
 
         @Override
-        public void validateCommand(IdForm form, Errors errors)
+        public void validateCommand(DeleteRunsForm form, Errors errors)
         {
-            _run = getRunOrThrow(form.getId());
+            if (form.getId() != null)
+            {
+                _runs.add(getRunOrThrow(form.getId()));
+            }
+            else
+            {
+                DataRegionSelection.getSelectedIntegers(getViewContext(), false).forEach(id -> _runs.add(getRunOrThrow(id.intValue())));
+            }
+            if (_runs.isEmpty())
+            {
+                errors.reject(ERROR_MSG, "No analysis run was selected.");
+            }
         }
 
         @Override
-        public ModelAndView getFailView(IdForm form, BindException errors)
+        public ModelAndView getFailView(DeleteRunsForm form, BindException errors)
         {
             setTitle(PAGE_TITLE_DELETE_RUN);
             return super.getFailView(form, errors);
         }
 
         @Override
-        public ModelAndView getConfirmView(IdForm form, BindException errors)
+        public ModelAndView getConfirmView(DeleteRunsForm form, BindException errors)
         {
             setTitle(PAGE_TITLE_DELETE_RUN);
-            int contrastCount = SkylinePrismManager.getContrasts(_run.id()).size();
+            String filesNote = "The files in the file root are not deleted. A run can be imported again from them.";
+            if (_runs.size() == 1)
+            {
+                PrismRun run = _runs.get(0);
+                int contrastCount = SkylinePrismManager.getContrasts(run.id()).size();
+                return new HtmlView(DIV(
+                        P("Delete the analysis run " + run.name() + " and its " + contrastCount + (contrastCount == 1 ? " contrast?" : " contrasts?")),
+                        P(filesNote)));
+            }
             return new HtmlView(DIV(
-                    P("Delete the analysis run " + _run.name() + " and its " + contrastCount + (contrastCount == 1 ? " contrast?" : " contrasts?")),
-                    P("The files in " + _run.filePath() + " are not deleted. The run can be imported again from them.")));
+                    P("Delete these " + _runs.size() + " analysis runs and their contrasts?"),
+                    UL(_runs.stream().map(run -> LI(run.name()))),
+                    P(filesNote)));
         }
 
         @Override
-        public boolean handlePost(IdForm form, BindException errors)
+        public boolean handlePost(DeleteRunsForm form, BindException errors)
         {
-            SkylinePrismManager.deleteRun(getContainer(), _run.id());
+            _runs.forEach(run -> SkylinePrismManager.deleteRun(getContainer(), run.id()));
+            DataRegionSelection.clearAll(getViewContext(), null);
             return true;
         }
 
         @Override
-        public URLHelper getSuccessURL(IdForm form)
+        public URLHelper getSuccessURL(DeleteRunsForm form)
         {
-            return new ActionURL(BeginAction.class, getContainer());
+            return form.getReturnActionURL(new ActionURL(BeginAction.class, getContainer()));
         }
     }
 

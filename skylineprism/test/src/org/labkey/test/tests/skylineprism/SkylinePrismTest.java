@@ -60,6 +60,7 @@ public class SkylinePrismTest extends BaseWebDriverTest
     private static final String TWO_GROUP_CONTRAST = "Treated vs Control by Condition";
     private static final String TREND_CONTRAST = "trend over Week";
     private static final String IMPORT_ACTION = "Import PRISM results";
+    private static final String RUNS_GRID = "PrismRuns";
 
     /** The file browser import and the import API request in doSetup. */
     private static final int SETUP_JOBS = 2;
@@ -193,6 +194,23 @@ public class SkylinePrismTest extends BaseWebDriverTest
         clickButton("OK");
         assertEquals("The deleted run should be gone and the other run kept", runs, countRows("AnalysisRun"));
         assertEquals("The deleted run's per-sample values should be gone and the other run's kept", values, countRows("SampleValue"));
+        assertElementNotPresent(Locator.linkWithText(DELETE_DIRECTORY));
+
+        // The same run again, deleted with the Delete button of the grid in the web part.
+        importWithApi(DELETE_DIRECTORY);
+        goToModule("Pipeline");
+        waitForPipelineJobsToComplete(SETUP_JOBS + 2, false);
+        goToProjectHome();
+        DataRegionTable runsGrid = new DataRegionTable(RUNS_GRID, this);
+        assertEquals("Runs in the web part's grid", runs + 1, runsGrid.getDataRowCount());
+        runsGrid.checkCheckbox(runsGrid.getRowIndexStrict("Name", DELETE_DIRECTORY));
+        doAndWaitForPageToLoad(() ->
+        {
+            runsGrid.clickHeaderButton("Delete");
+            assertAlertContains("Delete the selected analysis run and its contrasts?");
+        });
+        assertEquals("The run selected in the grid should be gone and the other run kept", runs, countRows("AnalysisRun"));
+        assertEquals("The grid should be displayed again without the deleted run", runs, new DataRegionTable(RUNS_GRID, this).getDataRowCount());
         assertElementNotPresent(Locator.linkWithText(DELETE_DIRECTORY));
     }
 
