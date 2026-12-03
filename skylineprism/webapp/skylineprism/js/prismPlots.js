@@ -525,6 +525,63 @@ if (!LABKEY.skylineprism) {
         });
     };
 
+    // Room for the tick labels and the axis labels beside the plot area.
+    const TREND_MARGINS = {top: 25, right: 30, bottom: 70, left: 90};
+
+    /**
+     * The abundance of one feature in each sample against the sample's value of the trend column of a trend contrast.
+     * config.renderTo - the id of the element to draw into
+     * config.messageId - the id of the status element for messages
+     * config.points - [{x, sample, value}], x the value of the trend column and value the abundance on the linear scale
+     * config.xLabel - the name of the trend column
+     * config.samplesWithoutNumber - the number of samples left out because their value of the column is not a number
+     */
+    LABKEY.skylineprism.renderTrendPlot = function(config) {
+        const points = config.points.filter(function(p) { return isNumber(p.x) && isNumber(p.value) && p.value > 0; });
+        const notPlotted = (config.samplesWithoutNumber || 0);
+        const notPositive = config.points.length - points.length;
+        const notes = [];
+        if (notPlotted > 0) {
+            notes.push(notPlotted + (notPlotted === 1 ? ' sample has' : ' samples have') + ' no number for ' + config.xLabel
+                    + (notPlotted === 1 ? ' and is' : ' and are') + ' not plotted.');
+        }
+        if (notPositive > 0) {
+            notes.push(notPositive + (notPositive === 1 ? ' sample has' : ' samples have') + ' no abundance above 0, which a log axis cannot place.');
+        }
+        if (points.length === 0) {
+            showMessage(config, 'No sample has a number for ' + config.xLabel + ' and an abundance above 0. ' + notes.join(' '), true);
+            return;
+        }
+        const plot = new LABKEY.vis.Plot({
+            renderTo: config.renderTo,
+            rendererType: 'd3',
+            width: plotWidth(config.renderTo),
+            height: PLOT_HEIGHT,
+            margins: TREND_MARGINS,
+            labels: {
+                x: {value: config.xLabel, position: 45},
+                y: {value: 'Abundance (log scale)', position: 65}
+            },
+            layers: [new LABKEY.vis.Layer({
+                data: points,
+                geom: new LABKEY.vis.Geom.Point({size: 4, opacity: 0.85, color: POINT_COLOR}),
+                aes: {
+                    x: 'x',
+                    y: 'value',
+                    hoverText: function(row) {
+                        return row.sample + '\n' + config.xLabel + ': ' + row.x + '\nabundance: ' + formatNumber(row.value);
+                    }
+                }
+            })],
+            scales: {
+                x: {scaleType: 'continuous'},
+                y: {scaleType: 'continuous', trans: 'log'}
+            }
+        });
+        plot.render();
+        showMessage(config, notes.join(' '), false);
+    };
+
     /**
      * The per-sample abundances of one feature in one contrast, one column of points per arm.
      * config.renderTo - the id of the element to draw into

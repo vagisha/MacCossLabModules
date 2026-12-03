@@ -69,6 +69,7 @@ public class SkylinePrismTest extends BaseWebDriverTest
 
     private static final Locator VOLCANO_PLOT = Locator.id("skylineprismVolcanoPlot").childTag("svg");
     private static final Locator ABUNDANCE_PLOT = Locator.id("skylineprismAbundancePlot").childTag("svg");
+    private static final Locator TREND_PLOT = Locator.id("skylineprismTrendPlot").childTag("svg");
     private static final Locator ALL_RESULTS_LINK = Locator.linkWithText("View all " + FEATURE_COUNT + " results");
 
     @BeforeClass
@@ -103,7 +104,7 @@ public class SkylinePrismTest extends BaseWebDriverTest
         File sampleData = TestFileUtils.getSampleData(SAMPLE_DATA);
         WebDavUploadHelper webDav = new WebDavUploadHelper(PROJECT_NAME);
         webDav.mkDir(directory);
-        for (String file : List.of("parameters.json", "sample_metadata.csv", "protein_groups.csv"))
+        for (String file : List.of("parameters.json", "sample_metadata.csv", "protein_groups.csv", "corrected_proteins.parquet"))
         {
             webDav.uploadFile(new File(sampleData, file), directory);
         }
@@ -143,6 +144,8 @@ public class SkylinePrismTest extends BaseWebDriverTest
         assertEquals("Results of both contrasts", 2 * FEATURE_COUNT, countRows("DifferentialResult", "ContrastId/AnalysisRunId/FilePath"));
         assertEquals("Per-sample values of the two-group contrast only, since a trend has none", FEATURE_COUNT * TWO_GROUP_SAMPLE_COUNT,
                 countRows("SampleValue", "DifferentialResultId/ContrastId/AnalysisRunId/FilePath"));
+        assertEquals("An abundance of each protein group in each sample, from corrected_proteins.parquet", FEATURE_COUNT * SAMPLE_COUNT,
+                countRows("ProteinAbundance", "ProteinGroupId/AnalysisRunId/FilePath"));
 
         clickAndWait(Locator.linkWithText(DIRECTORY));
         assertTextPresent("Skyline-PRISM version", "26.33.0", "Processing Parameters");
@@ -170,7 +173,8 @@ public class SkylinePrismTest extends BaseWebDriverTest
         assertTextPresent("log2 change across Week");
         clickAllResults();
         clickAndWait(new DataRegionTable("Results", this).link(0, "FeatureId"));
-        assertTextPresent("Skyline-PRISM writes no per-sample values for a trend contrast.");
+        waitForElement(TREND_PLOT);
+        assertTextPresent("Abundance over Week");
     }
 
     @Test

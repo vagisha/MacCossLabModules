@@ -77,8 +77,11 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -471,7 +474,12 @@ public class SkylinePrismController extends SpringActionController
             VBox view = new VBox(featureView);
 
             List<SamplePoint> points = SkylinePrismManager.getSamplePoints(_result.id(), design.groupBy());
-            if (points.isEmpty())
+            WebPartView<?> trendView = points.isEmpty() && design.isTrend() ? trendView(design, featureView.getTitle()) : null;
+            if (trendView != null)
+            {
+                view.addView(trendView);
+            }
+            else if (points.isEmpty())
             {
                 HtmlView noValues = new HtmlView(DIV(design.isTrend()
                         ? "Skyline-PRISM writes no per-sample values for a trend contrast."
@@ -509,6 +517,46 @@ public class SkylinePrismController extends SpringActionController
             otherContrasts.setTitle("This Feature in the Run's Contrasts");
             view.addView(otherContrasts);
             return view;
+        }
+
+        /**
+         * The abundance of the feature in each sample against the sample's value of the trend column. The abundances
+         * are the run's, from corrected_proteins.parquet, since Skyline-PRISM writes no per-sample values for a trend.
+         * A sample is plotted when its value of the trend column is a number.
+         * @return the plot and a table of the same values, or null if no abundance of the feature can be plotted
+         */
+        private @Nullable WebPartView<?> trendView(ContrastDesign design, String featureName)
+        {
+            String trendOver = Objects.requireNonNull(design.trendOver());
+            List<SamplePoint> abundances = SkylinePrismManager.getAbundancePoints(_run.id(), _result.featureId(), trendOver, design.restrictTo());
+            JSONArray json = new JSONArray();
+            List<Renderable> rows = new ArrayList<>();
+            int withoutNumber = 0;
+            for (SamplePoint p : abundances)
+            {
+                Double x = PrismOutputParser.parseDouble(StringUtils.trimToNull(p.groupValue()));
+                if (x == null || x.isInfinite() || p.value() == null)
+                {
+                    withoutNumber++;
+                    continue;
+                }
+                json.put(new JSONObject().put("x", x).put("sample", p.replicateName()).put("value", p.value()));
+                rows.add(TR(TD(p.replicateName()), TD(p.groupValue()), TD(String.valueOf(p.value()))));
+            }
+            if (json.isEmpty())
+            {
+                return null;
+            }
+            JspView<TrendPlotBean> plot = new JspView<>("/org/labkey/skylineprism/view/trendPlot.jsp",
+                    new TrendPlotBean(featureName, _contrast.name(), json, trendOver, withoutNumber));
+            HtmlView table = new HtmlView(DETAILS(SUMMARY(cl(DISCLOSURE_CLASS).at(style, DISCLOSURE_STYLE), "Per-sample values (table)"),
+                    TABLE(cl("labkey-data-region-legacy", "labkey-show-borders"),
+                            THEAD(TR(TH(at(scope, "col"), "Sample"), TH(at(scope, "col"), trendOver), TH(at(scope, "col"), "Abundance"))),
+                            TBODY(rows))));
+            VBox plotAndTable = new VBox(plot, table);
+            plotAndTable.setTitle("Abundance over " + trendOver);
+            plotAndTable.setFrame(WebPartView.FrameType.PORTAL);
+            return plotAndTable;
         }
 
         @Override
@@ -615,6 +663,12 @@ public class SkylinePrismController extends SpringActionController
         return note.toString();
     }
 
+    /**
+     * The bean of trendPlot.jsp. Each point has x, the sample's value of the trend column, the sample and the abundance.
+     * samplesWithoutNumber is the number of samples that are not plotted because their value of the column is not a number.
+     */
+    public record TrendPlotBean(String featureName, String contrastName, JSONArray points, String trendOver, int samplesWithoutNumber) {}
+
     /** The bean of abundancePlot.jsp. Each point has the arm, the sample and the value. */
     public record AbundancePlotBean(String featureName, String contrastName, JSONArray points, List<String> arms, String xLabel) {}
 
@@ -622,7 +676,8 @@ public class SkylinePrismController extends SpringActionController
      * The design of a contrast from quant_parameters.json. Each arm is one or more values of the group_by annotation.
      * The arms group the per-sample values and label the fold change.
      */
-    record ContrastDesign(@Nullable String groupBy, @NotNull List<String> groupA, @NotNull List<String> groupB, @Nullable String trendOver)
+    record ContrastDesign(@Nullable String groupBy, @NotNull List<String> groupA, @NotNull List<String> groupB, @Nullable String trendOver,
+                          @NotNull Map<String, List<String>> restrictTo)
     {
         // The header line of a trend, for example "# trend: Week from 0 to 8 (span 8); ...". Group 1 is the largest value.
         private static final Pattern TREND_RANGE = Pattern.compile("(?m)^# trend: .+ from \\S+ to (\\S+)");
@@ -632,10 +687,22 @@ public class SkylinePrismController extends SpringActionController
             JSONObject contrast = json == null ? null : new JSONObject(json).optJSONObject("contrast");
             if (contrast == null)
             {
-                return new ContrastDesign(null, List.of(), List.of(), null);
+                return new ContrastDesign(null, List.of(), List.of(), null, Map.of());
+            }
+            // A trend can be fitted on only the samples that have one of the listed values of an annotation.
+            Map<String, List<String>> restrictTo = new LinkedHashMap<>();
+            JSONArray restrictions = contrast.optJSONArray("restrict_to");
+            for (int i = 0; restrictions != null && i < restrictions.length(); i++)
+            {
+                JSONObject restriction = restrictions.optJSONObject(i);
+                String column = restriction == null ? null : restriction.optString("column", null);
+                if (column != null)
+                {
+                    restrictTo.put(column, strings(restriction.optJSONArray("values")));
+                }
             }
             return new ContrastDesign(contrast.optString("group_by", null), strings(contrast.optJSONArray("group_a")),
-                    strings(contrast.optJSONArray("group_b")), contrast.optString("trend_over", null));
+                    strings(contrast.optJSONArray("group_b")), contrast.optString("trend_over", null), restrictTo);
         }
 
         static List<String> strings(@Nullable JSONArray array)
