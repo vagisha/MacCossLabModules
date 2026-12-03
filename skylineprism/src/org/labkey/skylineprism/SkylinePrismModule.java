@@ -28,6 +28,7 @@ import org.labkey.skylineprism.importer.PrismImporter;
 import org.labkey.skylineprism.importer.PrismOutputParser;
 import org.labkey.skylineprism.importer.PrismParquetReader;
 import org.labkey.skylineprism.pipeline.PrismPipelineProvider;
+import org.labkey.skylineprism.query.GeneListDisplayColumn;
 import org.labkey.skylineprism.view.PrismRunsWebPart;
 
 import java.util.Collection;
@@ -84,7 +85,9 @@ public class SkylinePrismModule extends DefaultModule
     {
         return Set.of(
                 PrismCsvReader.TestCase.class,
-                PrismOutputParser.TestCase.class
+                PrismOutputParser.TestCase.class,
+                GeneListDisplayColumn.TestCase.class,
+                PrismParameterSummary.TestCase.class
         );
     }
 

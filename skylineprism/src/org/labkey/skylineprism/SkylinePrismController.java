@@ -57,6 +57,8 @@ import org.labkey.api.view.NavTree;
 import org.labkey.api.view.NotFoundException;
 import org.labkey.api.view.VBox;
 import org.labkey.api.view.WebPartView;
+import org.labkey.skylineprism.PrismParameterSummary.AnalysisInformation;
+import org.labkey.skylineprism.PrismParameterSummary.QuantInformation;
 import org.labkey.skylineprism.SkylinePrismManager.SamplePoint;
 import org.labkey.skylineprism.SkylinePrismManager.SkylineProtein;
 import org.labkey.skylineprism.importer.PrismImporter;
@@ -89,6 +91,7 @@ import static org.labkey.api.util.DOM.Attribute.style;
 import static org.labkey.api.util.DOM.Attribute.target;
 import static org.labkey.api.util.DOM.DETAILS;
 import static org.labkey.api.util.DOM.DIV;
+import static org.labkey.api.util.DOM.H4;
 import static org.labkey.api.util.DOM.LI;
 import static org.labkey.api.util.DOM.P;
 import static org.labkey.api.util.DOM.PRE;
@@ -111,10 +114,18 @@ public class SkylinePrismController extends SpringActionController
     private static final String PAGE_TITLE_RUNS = "Skyline-PRISM Analysis Runs";
     private static final String NOT_A_SUBDIRECTORY = "The Skyline-PRISM output directory must be a subdirectory of the folder's file root.";
     private static final String PAGE_TITLE_DELETE_RUN = "Delete Skyline-PRISM Analysis Run";
-    // The summary of a details element with this class is displayed as a LabKey button.
-    private static final String BUTTON_CLASS = "labkey-button";
-    // The button style capitalizes each word, which changes how a file name in the text is displayed.
-    private static final String BUTTON_STYLE = "text-transform: none";
+    private static final String TEXT_LINK_CLASS = "labkey-text-link";
+    // A long line of preformatted text wraps at the width of the page, and a path with no spaces can break anywhere.
+    private static final String WRAP_STYLE = "white-space: pre-wrap; overflow-wrap: anywhere";
+    private static final String REGION_HITS = "Hits";
+    private static final String REGION_RESULTS = "Results";
+    private static final int GRID_PAGE_SIZE = 20;
+    // The URL parameter that sets the number of rows on a page of a grid is the name of the grid followed by this.
+    private static final String PARAM_MAX_ROWS_SUFFIX = ".maxRows";
+    // The summary of a details element, displayed in the link color after the element's own open and close arrow.
+    private static final String DISCLOSURE_CLASS = "labkey-link";
+    // LabKey's style sheet gives a summary "display: block", which removes the arrow. A list item has one.
+    private static final String DISCLOSURE_STYLE = "display: list-item; font-weight: bold; margin: 12px 0";
     private static final String QC_REPORT_HTML = "qc_report.html";
     // Options of the prism differential command that set the thresholds of the hit rule.
     private static final String OPTION_ALPHA = "--alpha";
@@ -188,6 +199,12 @@ public class SkylinePrismController extends SpringActionController
             rows.add(property("Skyline-PRISM version", _run.prismVersion()));
             rows.add(property("Processing date", formatDate(_run.processingDate())));
             rows.add(property("Host", _run.host()));
+            AnalysisInformation information = PrismParameterSummary.analysisInformation(_run.parameters());
+            rows.add(property("Source files", list(information.sourceFiles())));
+            if (!information.isolationSchemes().isEmpty())
+            {
+                rows.add(property("Isolation scheme", list(information.isolationSchemes())));
+            }
             rows.add(property("Publish id", _run.publishId()));
             rows.add(property("Samples", _run.sampleCount()));
             rows.add(property("Peptides", _run.peptideCount()));
@@ -215,8 +232,7 @@ public class SkylinePrismController extends SpringActionController
             contrasts.setTitle("Contrasts");
             view.addView(contrasts);
 
-            HtmlView parametersView = new HtmlView(DETAILS(SUMMARY(cl(BUTTON_CLASS).at(style, BUTTON_STYLE), "Show the contents of " + PrismImporter.PARAMETERS_JSON),
-                    PRE(prettyJson(_run.parameters()))));
+            HtmlView parametersView = new HtmlView(processingParameters(_run));
             parametersView.setTitle("Processing Parameters");
             view.addView(parametersView);
 
@@ -249,20 +265,31 @@ public class SkylinePrismController extends SpringActionController
             SkylinePrismSchema schema = new SkylinePrismSchema(getUser(), getContainer());
             ContrastDesign design = ContrastDesign.parse(_contrast.parameters());
 
-            HtmlView contrastView = new HtmlView(DIV(
+            HtmlView analysisView = new HtmlView(DIV(
+                    TABLE(cl(FIELDS_TABLE_CLASS), analysisRows(_run, true)),
+                    H4("Processing Parameters"),
+                    processingParameters(_run)));
+            analysisView.setTitle("Analysis Information");
+            VBox view = new VBox(analysisView);
+
+            QuantInformation quant = PrismParameterSummary.quantInformation(_contrast.headerLines());
+            String command = _contrast.parameters() == null ? null : new JSONObject(_contrast.parameters()).optString("command", null);
+            HtmlView quantView = new HtmlView(DIV(
                     TABLE(cl(FIELDS_TABLE_CLASS),
-                            property("Analysis run", A(at(href, runUrl(_run.id())), _run.name())),
-                            property("Feature level", _contrast.featureLevel()),
-                            property("Design", _contrast.design()),
-                            property("Test", _contrast.testMethod()),
-                            property("Prior", _contrast.prior()),
-                            property("Correction", _contrast.correction()),
+                            property("Contrast", _contrast.name()),
+                            property("Level", _contrast.featureLevel()),
+                            property("Method", quant.method() != null ? quant.method()
+                                    : StringUtils.joinWith(", ", _contrast.testMethod(), _contrast.prior(), _contrast.design())),
+                            property("Multiple testing", quant.multipleTesting() != null ? quant.multipleTesting() : _contrast.correction()),
                             property("Hit rule", _contrast.hitRule()),
-                            property("Features tested", _contrast.testedCount())),
-                    StringUtils.isBlank(_contrast.headerLines()) ? null : PRE(_contrast.headerLines()),
-                    DETAILS(SUMMARY(cl(BUTTON_CLASS).at(style, BUTTON_STYLE), "Show the contents of quant_parameters.json"), PRE(prettyJson(_contrast.parameters())))));
-            contrastView.setTitle(_contrast.name());
-            VBox view = new VBox(contrastView);
+                            property("Groups", quant.groups()),
+                            property("Features tested", quant.featuresTested() != null ? quant.featuresTested() : _contrast.testedCount())),
+                    StringUtils.isBlank(_contrast.headerLines()) ? null
+                            : DETAILS(SUMMARY(cl(DISCLOSURE_CLASS).at(style, DISCLOSURE_STYLE), "Header lines of differential.csv"), PRE(_contrast.headerLines())),
+                    DETAILS(SUMMARY(cl(DISCLOSURE_CLASS).at(style, DISCLOSURE_STYLE), "Quantification parameters (quant_parameters.json)"), PRE(prettyJson(_contrast.parameters()))),
+                    StringUtils.isBlank(command) ? null : DIV(P("The command that Skyline-PRISM saved for this contrast"), PRE(at(style, WRAP_STYLE), command))));
+            quantView.setTitle("Quantification Parameters");
+            view.addView(quantView);
 
             Double alpha = PrismOutputParser.parseCommandOption(_contrast.parameters(), OPTION_ALPHA);
             Double minLog2Fc = PrismOutputParser.parseCommandOption(_contrast.parameters(), OPTION_MIN_LOG2FC);
@@ -280,11 +307,14 @@ public class SkylinePrismController extends SpringActionController
             {
                 view.addView(hitsView(schema, alpha, minLog2Fc, rawP, errors));
             }
-
-            QueryView results = filteredQueryView(schema, SkylinePrismSchema.TABLE_DIFFERENTIAL_RESULT, "Results", FIELD_CONTRAST_ID,
-                    _contrast.id(), errors);
-            results.setTitle("All Results");
-            view.addView(results);
+            else
+            {
+                // Without the thresholds of the hit rule there are no hits to list, so the grid has every result.
+                QueryView results = filteredQueryView(schema, SkylinePrismSchema.TABLE_DIFFERENTIAL_RESULT, REGION_RESULTS, FIELD_CONTRAST_ID,
+                        _contrast.id(), errors);
+                results.setTitle("Results");
+                view.addView(results);
+            }
 
             String higherIn = design.higherIn(_contrast.headerLines());
             JspView<EnrichmentPlotBean> enrichment = new JspView<>("/org/labkey/skylineprism/view/enrichmentPlot.jsp",
@@ -314,20 +344,28 @@ public class SkylinePrismController extends SpringActionController
                 hitFilter.addCondition(FieldKey.fromParts(SkylinePrismSchema.COL_ABS_LOG2FC), minLog2Fc, CompareType.GTE);
             }
             long hitCount = new TableSelector(schema.getTableOrThrow(SkylinePrismSchema.TABLE_DIFFERENTIAL_RESULT), hitFilter, null).getRowCount();
-            String title = "Significant hits (" + hitCount + (_contrast.testedCount() == null ? "" : " of " + _contrast.testedCount() + " tested") + ")";
-            if (hitCount == 0)
+            ActionURL allResultsUrl = new ActionURL(ShowResultsAction.class, getContainer()).addParameter(PARAM_ID, _contrast.id());
+            HtmlView allResults = new HtmlView(DIV(
+                    hitCount > 0 ? null : P(StringUtils.isBlank(_contrast.hitRule()) ? "No feature is a hit." : "No feature met " + _contrast.hitRule() + "."),
+                    P(A(cl(TEXT_LINK_CLASS).at(href, allResultsUrl),
+                            _contrast.testedCount() == null ? "View all results" : "View all " + _contrast.testedCount() + " results"))));
+            allResults.setFrame(WebPartView.FrameType.NONE);
+            VBox view = new VBox(allResults);
+            view.setFrame(WebPartView.FrameType.PORTAL);
+            view.setTitle("Significant hits (" + hitCount + (_contrast.testedCount() == null ? "" : " of " + _contrast.testedCount() + " tested") + ")");
+            if (hitCount > 0)
             {
-                HtmlView none = new HtmlView(P(StringUtils.isBlank(_contrast.hitRule()) ? "No feature is a hit." : "No feature met " + _contrast.hitRule() + "."));
-                none.setTitle(title);
-                return none;
+                QuerySettings settings = schema.getSettings(getViewContext(), REGION_HITS, SkylinePrismSchema.TABLE_DIFFERENTIAL_RESULT);
+                settings.getBaseFilter().addAllClauses(hitFilter);
+                settings.setBaseSort(new Sort(pValue));
+                setPageSize(settings, REGION_HITS);
+                hideColumn(settings, schema, FIELD_CONTRAST_ID);
+                QueryView hits = schema.createView(getViewContext(), settings, errors);
+                hits.setShowDetailsColumn(false);
+                hits.setFrame(WebPartView.FrameType.NONE);
+                view.addView(hits);
             }
-            QuerySettings settings = schema.getSettings(getViewContext(), "Hits", SkylinePrismSchema.TABLE_DIFFERENTIAL_RESULT);
-            settings.getBaseFilter().addAllClauses(hitFilter);
-            settings.setBaseSort(new Sort(pValue));
-            QueryView hits = schema.createView(getViewContext(), settings, errors);
-            hits.setShowDetailsColumn(false);
-            hits.setTitle(title);
-            return hits;
+            return view;
         }
 
         @Override
@@ -339,6 +377,44 @@ public class SkylinePrismController extends SpringActionController
                 root.addChild(_run.name(), runUrl(_run.id()));
             }
             root.addChild(_contrast != null ? _contrast.name() : "Contrast");
+        }
+    }
+
+    /** Every result of one contrast, as a grid. The contrast page lists only the hits and links here. */
+    @RequiresPermission(ReadPermission.class)
+    public class ShowResultsAction extends SimpleViewAction<IdForm>
+    {
+        private PrismRun _run;
+        private PrismContrast _contrast;
+
+        @Override
+        public ModelAndView getView(IdForm form, BindException errors)
+        {
+            _contrast = getContrastOrThrow(form.getId());
+            _run = getRunOrThrow(_contrast.analysisRunId());
+            SkylinePrismSchema schema = new SkylinePrismSchema(getUser(), getContainer());
+            QuerySettings settings = schema.getSettings(getViewContext(), REGION_RESULTS, SkylinePrismSchema.TABLE_DIFFERENTIAL_RESULT);
+            settings.getBaseFilter().addCondition(FIELD_CONTRAST_ID, _contrast.id());
+            hideColumn(settings, schema, FIELD_CONTRAST_ID);
+            QueryView results = schema.createView(getViewContext(), settings, errors);
+            results.setShowDetailsColumn(false);
+            results.setTitle("All results of " + _contrast.name());
+            return results;
+        }
+
+        @Override
+        public void addNavTrail(NavTree root)
+        {
+            root.addChild(PAGE_TITLE_RUNS, new ActionURL(BeginAction.class, getContainer()));
+            if (_run != null)
+            {
+                root.addChild(_run.name(), runUrl(_run.id()));
+            }
+            if (_contrast != null)
+            {
+                root.addChild(_contrast.name(), contrastUrl(_contrast.id()));
+            }
+            root.addChild("All Results");
         }
     }
 
@@ -415,7 +491,7 @@ public class SkylinePrismController extends SpringActionController
                 });
                 JspView<AbundancePlotBean> plot = new JspView<>("/org/labkey/skylineprism/view/abundancePlot.jsp",
                         new AbundancePlotBean(featureView.getTitle(), _contrast.name(), json, List.copyOf(arms), design.groupBy()));
-                HtmlView table = new HtmlView(DETAILS(SUMMARY(cl(BUTTON_CLASS).at(style, BUTTON_STYLE), "Show the per-sample values as a table"),
+                HtmlView table = new HtmlView(DETAILS(SUMMARY(cl(DISCLOSURE_CLASS).at(style, DISCLOSURE_STYLE), "Per-sample values (table)"),
                         TABLE(cl("labkey-data-region-legacy", "labkey-show-borders"),
                                 THEAD(TR(TH(at(scope, "col"), "Sample"), TH(at(scope, "col"), StringUtils.defaultString(design.groupBy(), "Arm")),
                                         TH(at(scope, "col"), "Abundance"))),
@@ -663,9 +739,30 @@ public class SkylinePrismController extends SpringActionController
     {
         QuerySettings settings = schema.getSettings(getViewContext(), dataRegionName, queryName);
         settings.getBaseFilter().addCondition(filterField, value);
+        setPageSize(settings, dataRegionName);
+        hideColumn(settings, schema, filterField);
         QueryView view = schema.createView(getViewContext(), settings, errors);
         view.setShowDetailsColumn(false);
         return view;
+    }
+
+    /** Leaves a column out of the grid's default columns. A column that the grid is filtered on has one value in every row. */
+    private void hideColumn(QuerySettings settings, SkylinePrismSchema schema, FieldKey column)
+    {
+        List<FieldKey> columns = new ArrayList<>(schema.getTableOrThrow(settings.getQueryName()).getDefaultVisibleColumns());
+        if (columns.remove(column))
+        {
+            settings.setFieldKeys(columns);
+        }
+    }
+
+    /** Sets the number of rows on a page of a grid that shares its page with other content, unless the URL sets one. */
+    private void setPageSize(QuerySettings settings, String dataRegionName)
+    {
+        if (getViewContext().getActionURL().getParameter(dataRegionName + PARAM_MAX_ROWS_SUFFIX) == null)
+        {
+            settings.setMaxRows(GRID_PAGE_SIZE);
+        }
     }
 
     /** @return the URL of qc_report.html in the run's directory, or null if there is no such file */
@@ -682,6 +779,47 @@ public class SkylinePrismController extends SpringActionController
             return null;
         }
         return new URLHelper(true).setPath(root.getWebdavURL().getPath() + run.filePath() + "/" + QC_REPORT_HTML);
+    }
+
+    /** The rows of the Analysis Information table of a Skyline-PRISM report, from the run's parameters.json. */
+    private List<Renderable> analysisRows(PrismRun run, boolean linkToRun)
+    {
+        AnalysisInformation information = PrismParameterSummary.analysisInformation(run.parameters());
+        List<Renderable> rows = new ArrayList<>();
+        if (linkToRun)
+        {
+            rows.add(property("Analysis run", A(at(href, runUrl(run.id())), run.name())));
+        }
+        rows.add(property("Pipeline", information.pipeline()));
+        rows.add(property("Processing date", information.processingDate()));
+        rows.add(property("Computer", information.computer()));
+        rows.add(property("Source files", list(information.sourceFiles())));
+        if (!information.isolationSchemes().isEmpty())
+        {
+            rows.add(property("Isolation scheme", list(information.isolationSchemes())));
+        }
+        return rows;
+    }
+
+    /** The Processing Parameters table of a Skyline-PRISM report, and the whole of parameters.json in a section that opens. */
+    private static Renderable processingParameters(PrismRun run)
+    {
+        List<Renderable> rows = new ArrayList<>();
+        PrismParameterSummary.processingParameters(run.parameters()).forEach((stage, settings) -> rows.add(property(stage, settings)));
+        return DIV(
+                rows.isEmpty() ? null : TABLE(cl(FIELDS_TABLE_CLASS), rows),
+                DETAILS(SUMMARY(cl(DISCLOSURE_CLASS).at(style, DISCLOSURE_STYLE), "Full configuration (" + PrismImporter.PARAMETERS_JSON + ")"),
+                        PRE(prettyJson(run.parameters()))));
+    }
+
+    /** One value as text, several as a list, and none as "not recorded". */
+    private static Object list(List<String> values)
+    {
+        if (values.isEmpty())
+        {
+            return "not recorded";
+        }
+        return values.size() == 1 ? values.getFirst() : UL(values.stream().map(value -> LI(value)));
     }
 
     private static Renderable property(String label, @Nullable Object value)

@@ -34,6 +34,7 @@ import org.labkey.api.query.UserSchema;
 import org.labkey.api.security.User;
 import org.labkey.api.view.ActionURL;
 import org.springframework.web.servlet.mvc.Controller;
+import org.labkey.skylineprism.query.GeneListDisplayColumn;
 import org.labkey.skylineprism.query.SkylinePrismTable;
 import org.labkey.skylineprism.query.SkylinePrismTable.ParentJoin;
 
@@ -66,6 +67,7 @@ public class SkylinePrismSchema extends UserSchema
     private static final String COL_FEATURE_ID = "FeatureId";
     public static final String COL_SKYLINE_PROTEIN = "SkylineProtein";
     public static final String COL_ABS_LOG2FC = "AbsLog2Fc";
+    private static final String COL_GENES = "Genes";
     public static final String COL_SKYLINE_DOCUMENT = "SkylineDocument";
     private static final String PARAM_ID = "id";
 
@@ -146,6 +148,7 @@ public class SkylinePrismSchema extends UserSchema
                     JdbcType.DOUBLE);
             absLog2Fc.setLabel("Absolute Log2 Fc");
             absLog2Fc.setHidden(true);
+            absLog2Fc.setFormat("0.###");
             table.addColumn(absLog2Fc);
             addTargetedMSLink(table, COL_SKYLINE_PROTEIN, "Skyline Protein", TARGETEDMS_PROTEIN_ACTION,
                     SkylinePrismManager.skylineProteinSql(ExprColumn.STR_TABLE_ALIAS, "Id"),
@@ -159,7 +162,11 @@ public class SkylinePrismSchema extends UserSchema
         }
         if (TABLE_ENRICHMENT_TERM.equalsIgnoreCase(name))
         {
-            return new SkylinePrismTable(SkylinePrismManager.getTableInfoEnrichmentTerm(), this, cf, List.of(toContrast(), toAnalysisRun()));
+            SkylinePrismTable table = new SkylinePrismTable(SkylinePrismManager.getTableInfoEnrichmentTerm(), this, cf,
+                    List.of(toContrast(), toAnalysisRun()));
+            table.getMutableColumnOrThrow(COL_GENES).setDisplayColumnFactory(GeneListDisplayColumn::new);
+            setDetailsURL(table, COL_CONTRAST_ID, SkylinePrismController.ShowContrastAction.class, COL_CONTRAST_ID);
+            return table;
         }
         return null;
     }

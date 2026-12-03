@@ -69,6 +69,7 @@ public class SkylinePrismTest extends BaseWebDriverTest
 
     private static final Locator VOLCANO_PLOT = Locator.id("skylineprismVolcanoPlot").childTag("svg");
     private static final Locator ABUNDANCE_PLOT = Locator.id("skylineprismAbundancePlot").childTag("svg");
+    private static final Locator ALL_RESULTS_LINK = Locator.linkWithText("View all " + FEATURE_COUNT + " results");
 
     @BeforeClass
     public static void setupProject() throws IOException
@@ -151,13 +152,15 @@ public class SkylinePrismTest extends BaseWebDriverTest
         clickAndWait(Locator.linkWithText(TWO_GROUP_CONTRAST));
         assertTextPresent("adj.P < 0.05, |log2FC| >= 1", "positive log2FC is higher in Treated");
         waitForElement(VOLCANO_PLOT);
+        assertTextPresent("Significant hits (0 of " + FEATURE_COUNT + " tested)", "No feature met adj.P < 0.05, |log2FC| >= 1.");
+        clickAllResults();
         DataRegionTable results = new DataRegionTable("Results", this);
         assertEquals("Results of the two-group contrast", FEATURE_COUNT, results.getDataRowCount());
 
         String featureId = results.getDataAsText(0, "FeatureId");
         clickAndWait(results.link(0, "FeatureId"));
         waitForElement(ABUNDANCE_PLOT);
-        assertTextPresent(featureId, "Show the per-sample values as a table",
+        assertTextPresent(featureId, "Per-sample values (table)",
                 "No protein with this accession in the folder's Skyline documents");
         DataRegionTable featureResults = new DataRegionTable("FeatureResults", this);
         assertEquals("The feature should be in both contrasts of the run", 2, featureResults.getDataRowCount());
@@ -165,6 +168,7 @@ public class SkylinePrismTest extends BaseWebDriverTest
         clickAndWait(Locator.linkWithText(TREND_CONTRAST));
         waitForElement(VOLCANO_PLOT);
         assertTextPresent("log2 change across Week");
+        clickAllResults();
         clickAndWait(new DataRegionTable("Results", this).link(0, "FeatureId"));
         assertTextPresent("Skyline-PRISM writes no per-sample values for a trend contrast.");
     }
@@ -186,6 +190,15 @@ public class SkylinePrismTest extends BaseWebDriverTest
         assertEquals("The deleted run should be gone and the other run kept", runs, countRows("AnalysisRun"));
         assertEquals("The deleted run's per-sample values should be gone and the other run's kept", values, countRows("SampleValue"));
         assertElementNotPresent(Locator.linkWithText(DELETE_DIRECTORY));
+    }
+
+    /**
+     * Opens the page that the link of the contrast page leads to. A click on the link is intercepted in a headless
+     * window, where the link is at the lower edge after the plot has been drawn.
+     */
+    private void clickAllResults()
+    {
+        beginAt(ALL_RESULTS_LINK.waitForElement(getDriver(), WAIT_FOR_JAVASCRIPT).getAttribute("href"));
     }
 
     private int countRows(String queryName) throws IOException, CommandException

@@ -22,7 +22,9 @@
         <description>A Skyline-PRISM output directory in the folder's file root.</description>
         <titleColumn>Name</titleColumn>
         <columns>
-            <column columnName="Id"/>
+            <column columnName="Id">
+                <isHidden>true</isHidden>
+            </column>
             <column columnName="Container"/>
             <column columnName="Created"/>
             <column columnName="CreatedBy"/>
@@ -62,7 +64,9 @@
         <description>A report that an analysis run was computed from.</description>
         <titleColumn>DocumentName</titleColumn>
         <columns>
-            <column columnName="Id"/>
+            <column columnName="Id">
+                <isHidden>true</isHidden>
+            </column>
             <column columnName="AnalysisRunId">
                 <fk>
                     <fkColumnName>Id</fkColumnName>
@@ -80,7 +84,9 @@
         <description>A sample in an analysis run. One row of sample_metadata.csv.</description>
         <titleColumn>ReplicateName</titleColumn>
         <columns>
-            <column columnName="Id"/>
+            <column columnName="Id">
+                <isHidden>true</isHidden>
+            </column>
             <column columnName="AnalysisRunId">
                 <fk>
                     <fkColumnName>Id</fkColumnName>
@@ -103,7 +109,9 @@
     <table tableName="SampleAnnotation" tableDbType="TABLE">
         <description>A replicate annotation of a sample.</description>
         <columns>
-            <column columnName="Id"/>
+            <column columnName="Id">
+                <isHidden>true</isHidden>
+            </column>
             <column columnName="SampleId">
                 <fk>
                     <fkColumnName>Id</fkColumnName>
@@ -119,7 +127,9 @@
         <description>A protein group in an analysis run. One row of protein_groups.csv.</description>
         <titleColumn>PrismGroupId</titleColumn>
         <columns>
-            <column columnName="Id"/>
+            <column columnName="Id">
+                <isHidden>true</isHidden>
+            </column>
             <column columnName="AnalysisRunId">
                 <fk>
                     <fkColumnName>Id</fkColumnName>
@@ -154,7 +164,9 @@
     <table tableName="ProteinAbundance" tableDbType="TABLE">
         <description>The abundance of one protein group in one sample, on the linear scale. One cell of corrected_proteins.parquet.</description>
         <columns>
-            <column columnName="Id"/>
+            <column columnName="Id">
+                <isHidden>true</isHidden>
+            </column>
             <column columnName="ProteinGroupId">
                 <fk>
                     <fkColumnName>Id</fkColumnName>
@@ -176,7 +188,9 @@
         <description>A differential analysis of an analysis run.</description>
         <titleColumn>Name</titleColumn>
         <columns>
-            <column columnName="Id"/>
+            <column columnName="Id">
+                <isHidden>true</isHidden>
+            </column>
             <column columnName="AnalysisRunId">
                 <fk>
                     <fkColumnName>Id</fkColumnName>
@@ -218,7 +232,9 @@
         <description>The result for one feature in a contrast. One row of differential.csv.</description>
         <titleColumn>Label</titleColumn>
         <columns>
-            <column columnName="Id"/>
+            <column columnName="Id">
+                <isHidden>true</isHidden>
+            </column>
             <column columnName="ContrastId">
                 <fk>
                     <fkColumnName>Id</fkColumnName>
@@ -233,32 +249,43 @@
             <column columnName="Accession"/>
             <column columnName="Log2Fc">
                 <columnTitle>Log2 Fold Change</columnTitle>
+                <formatString>0.###</formatString>
             </column>
             <column columnName="Fc">
                 <columnTitle>Fold Change</columnTitle>
+                <formatString>0.###</formatString>
             </column>
             <column columnName="AveExpr">
                 <columnTitle>Average Expression</columnTitle>
+                <formatString>0.##</formatString>
             </column>
-            <column columnName="Statistic"/>
+            <column columnName="Statistic">
+                <formatString>0.###</formatString>
+            </column>
             <column columnName="PValue">
                 <columnTitle>P Value</columnTitle>
+                <formatString>0.##E0</formatString>
             </column>
             <column columnName="AdjPValue">
                 <columnTitle>Adjusted P Value</columnTitle>
+                <formatString>0.##E0</formatString>
             </column>
             <column columnName="MeanA">
                 <columnTitle>Mean A</columnTitle>
+                <formatString>0.##</formatString>
             </column>
             <column columnName="MeanB">
                 <columnTitle>Mean B</columnTitle>
+                <formatString>0.##</formatString>
             </column>
         </columns>
     </table>
     <table tableName="SampleValue" tableDbType="TABLE">
         <description>The abundance of one feature in one sample, on the linear scale. One cell of differential_values.csv.</description>
         <columns>
-            <column columnName="Id"/>
+            <column columnName="Id">
+                <isHidden>true</isHidden>
+            </column>
             <column columnName="DifferentialResultId">
                 <fk>
                     <fkColumnName>Id</fkColumnName>
@@ -280,7 +307,9 @@
         <description>An enriched term in a contrast. One row of enrichment_terms.csv.</description>
         <titleColumn>TermName</titleColumn>
         <columns>
-            <column columnName="Id"/>
+            <column columnName="Id">
+                <isHidden>true</isHidden>
+            </column>
             <column columnName="ContrastId">
                 <fk>
                     <fkColumnName>Id</fkColumnName>
@@ -294,8 +323,11 @@
             <column columnName="TermName"/>
             <column columnName="PValue">
                 <columnTitle>P Value</columnTitle>
+                <formatString>0.##E0</formatString>
             </column>
-            <column columnName="FoldEnrichment"/>
+            <column columnName="FoldEnrichment">
+                <formatString>0.0</formatString>
+            </column>
             <column columnName="IntersectionSize"/>
             <column columnName="Genes"/>
         </columns>
