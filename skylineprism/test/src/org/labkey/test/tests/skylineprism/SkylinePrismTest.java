@@ -71,6 +71,8 @@ public class SkylinePrismTest extends BaseWebDriverTest
     private static final Locator VOLCANO_PLOT = Locator.id("skylineprismVolcanoPlot").childTag("svg");
     private static final Locator ABUNDANCE_PLOT = Locator.id("skylineprismAbundancePlot").childTag("svg");
     private static final Locator TREND_PLOT = Locator.id("skylineprismTrendPlot").childTag("svg");
+    private static final Locator TREND_PLOT_LEGEND = Locator.css("#skylineprismTrendPlot svg .legend");
+    private static final Locator TREND_COLOR_BY = Locator.id("skylineprismTrendColorBy");
     private static final Locator ALL_RESULTS_LINK = Locator.linkWithText("View all " + FEATURE_COUNT + " results");
 
     @BeforeClass
@@ -176,6 +178,10 @@ public class SkylinePrismTest extends BaseWebDriverTest
         clickAndWait(new DataRegionTable("Results", this).link(0, "FeatureId"));
         waitForElement(TREND_PLOT);
         assertTextPresent("Abundance over Week");
+        // Coloring the points by an annotation draws the plot again with a legend of the annotation's values.
+        assertElementNotPresent(TREND_PLOT_LEGEND);
+        selectOptionByText(TREND_COLOR_BY, "Condition");
+        waitForElement(TREND_PLOT_LEGEND);
     }
 
     @Test

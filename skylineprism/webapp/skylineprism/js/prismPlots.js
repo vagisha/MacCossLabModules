@@ -527,6 +527,29 @@ if (!LABKEY.skylineprism) {
 
     // Room for the tick labels and the axis labels beside the plot area.
     const TREND_MARGINS = {top: 25, right: 30, bottom: 70, left: 90};
+    // The right margin when the points are colored by an annotation, for the legend of its values.
+    const TREND_LEGEND_MARGIN = 200;
+    // The colors of the values of the annotation that the points are colored by. The Okabe-Ito colors, which stay
+    // distinct for a reader with a color vision deficiency, and two more for a ninth and a tenth value.
+    const TREND_GROUP_COLORS = ['#0072B2', '#D55E00', '#009E73', '#CC79A7', '#E69F00', '#56B4E9', '#000000', '#999999', '#882255', '#F0E442'];
+    // The group of a sample that has no value of the annotation.
+    const TREND_NO_VALUE = '(no value)';
+    // With fewer tick values than this in the range of the data, the plot library chooses the ticks.
+    const TREND_MIN_TICKS = 3;
+
+    /** @return the values 1, 2 and 5 times each power of ten that lie between min and max, for the ticks of a log axis */
+    function logTicks(min, max) {
+        const ticks = [];
+        for (let exponent = Math.floor(Math.log10(min)); exponent <= Math.ceil(Math.log10(max)); exponent++) {
+            [1, 2, 5].forEach(function(factor) {
+                const tick = factor * Math.pow(10, exponent);
+                if (tick >= min && tick <= max) {
+                    ticks.push(tick);
+                }
+            });
+        }
+        return ticks;
+    }
 
     /**
      * The abundance of one feature in each sample against the sample's value of the trend column of a trend contrast.
@@ -534,16 +557,22 @@ if (!LABKEY.skylineprism) {
      * config.messageId - the id of the status element for messages
      * config.points - [{x, sample, value}], x the value of the trend column and value the abundance on the linear scale
      * config.xLabel - the name of the trend column
-     * config.samplesWithoutNumber - the number of samples left out because their value of the column is not a number
+     * config.points - each point also has annotations, the sample's annotation values by name
+     * config.samplesWithoutNumber - for each sample type, the number of samples left out because their value of the
+     *                               column is not a number
+     * config.colorById - the id of the select element that chooses the annotation the points are colored by
      */
     LABKEY.skylineprism.renderTrendPlot = function(config) {
         const points = config.points.filter(function(p) { return isNumber(p.x) && isNumber(p.value) && p.value > 0; });
-        const notPlotted = (config.samplesWithoutNumber || 0);
+        const withoutNumber = config.samplesWithoutNumber || {};
+        const types = Object.keys(withoutNumber).sort();
+        const notPlotted = types.reduce(function(sum, type) { return sum + withoutNumber[type]; }, 0);
         const notPositive = config.points.length - points.length;
         const notes = [];
         if (notPlotted > 0) {
             notes.push(notPlotted + (notPlotted === 1 ? ' sample has' : ' samples have') + ' no number for ' + config.xLabel
-                    + (notPlotted === 1 ? ' and is' : ' and are') + ' not plotted.');
+                    + (notPlotted === 1 ? ' and is' : ' and are') + ' not plotted ('
+                    + types.map(function(type) { return withoutNumber[type] + ' ' + type; }).join(', ') + ').');
         }
         if (notPositive > 0) {
             notes.push(notPositive + (notPositive === 1 ? ' sample has' : ' samples have') + ' no abundance above 0, which a log axis cannot place.');
@@ -552,33 +581,76 @@ if (!LABKEY.skylineprism) {
             showMessage(config, 'No sample has a number for ' + config.xLabel + ' and an abundance above 0. ' + notes.join(' '), true);
             return;
         }
-        const plot = new LABKEY.vis.Plot({
-            renderTo: config.renderTo,
-            rendererType: 'd3',
-            width: plotWidth(config.renderTo),
-            height: PLOT_HEIGHT,
-            margins: TREND_MARGINS,
-            labels: {
-                x: {value: config.xLabel, position: 45},
-                y: {value: 'Abundance (log scale)', position: 65}
-            },
-            layers: [new LABKEY.vis.Layer({
-                data: points,
-                geom: new LABKEY.vis.Geom.Point({size: 4, opacity: 0.85, color: POINT_COLOR}),
-                aes: {
-                    x: 'x',
-                    y: 'value',
-                    hoverText: function(row) {
-                        return row.sample + '\n' + config.xLabel + ': ' + row.x + '\nabundance: ' + formatNumber(row.value);
-                    }
+        const values = points.map(function(p) { return p.value; });
+        const yTicks = logTicks(Math.min.apply(null, values), Math.max.apply(null, values));
+        const colorBySelect = config.colorById ? document.getElementById(config.colorById) : null;
+
+        // Draws the plot again each time another annotation is chosen for the color of the points.
+        function draw() {
+            const colorBy = colorBySelect ? colorBySelect.value : '';
+            const groupOf = function(row) {
+                const value = row.annotations ? row.annotations[colorBy] : null;
+                return value === null || value === undefined || value === '' ? TREND_NO_VALUE : String(value);
+            };
+            const aes = {
+                x: 'x',
+                y: 'value',
+                hoverText: function(row) {
+                    return row.sample + '\n' + config.xLabel + ': ' + row.x + '\nabundance: ' + formatNumber(row.value)
+                            + (colorBy ? '\n' + colorBy + ': ' + groupOf(row) : '');
                 }
-            })],
-            scales: {
+            };
+            const scales = {
                 x: {scaleType: 'continuous'},
-                y: {scaleType: 'continuous', trans: 'log'}
+                y: {scaleType: 'continuous', trans: 'log', tickFormat: function(value) { return value.toLocaleString('en-US'); }}
+            };
+            if (yTicks.length >= TREND_MIN_TICKS) {
+                scales.y.tickValues = yTicks;
             }
-        });
-        plot.render();
+            const margins = {top: TREND_MARGINS.top, right: TREND_MARGINS.right, bottom: TREND_MARGINS.bottom, left: TREND_MARGINS.left};
+            let plotted = points;
+            if (colorBy) {
+                // The legend lists the groups in the order they are first met in the data. The points are put in the
+                // order of each group's smallest value of the trend column, so the legend reads from left to right.
+                const firstX = {};
+                points.forEach(function(row) {
+                    const group = groupOf(row);
+                    firstX[group] = firstX[group] === undefined ? row.x : Math.min(firstX[group], row.x);
+                });
+                plotted = points.slice().sort(function(row1, row2) {
+                    const group1 = groupOf(row1);
+                    const group2 = groupOf(row2);
+                    return firstX[group1] - firstX[group2] || group1.localeCompare(group2);
+                });
+                // A color for each value of the annotation, and a legend of the values to the right of the plot.
+                aes.color = groupOf;
+                scales.color = {scaleType: 'discrete', range: TREND_GROUP_COLORS};
+                margins.right = TREND_LEGEND_MARGIN;
+            }
+            document.getElementById(config.renderTo).textContent = '';
+            new LABKEY.vis.Plot({
+                renderTo: config.renderTo,
+                rendererType: 'd3',
+                width: plotWidth(config.renderTo),
+                height: PLOT_HEIGHT,
+                margins: margins,
+                labels: {
+                    x: {value: config.xLabel, position: 45},
+                    y: {value: 'Abundance (log scale)', position: 65}
+                },
+                layers: [new LABKEY.vis.Layer({
+                    data: plotted,
+                    geom: new LABKEY.vis.Geom.Point({size: 4, opacity: 0.85, color: POINT_COLOR}),
+                    aes: aes
+                })],
+                scales: scales
+            }).render();
+        }
+
+        if (colorBySelect) {
+            colorBySelect.addEventListener('change', draw);
+        }
+        draw();
         showMessage(config, notes.join(' '), false);
     };
 

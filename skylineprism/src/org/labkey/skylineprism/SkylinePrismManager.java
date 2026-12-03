@@ -33,6 +33,8 @@ import org.labkey.skylineprism.model.PrismContrast;
 import org.labkey.skylineprism.model.PrismResult;
 import org.labkey.skylineprism.model.PrismRun;
 
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -176,16 +178,19 @@ public class SkylinePrismManager
         return new SqlSelector(getSchema(), sql).getArrayList(SamplePoint.class);
     }
 
+    /** The abundance of a protein group in one sample, with the sample's type and its value of an annotation. */
+    public record AbundancePoint(int sampleId, String replicateName, String sampleType, String groupValue, Double value) {}
+
     /**
      * The abundances of one protein group of a run, from corrected_proteins.parquet, with each sample's value of an annotation.
      * @param prismGroupId the group's id in Skyline-PRISM, which is the feature id of a protein-level result
      * @param annotation the annotation whose value is returned as the group value
      * @param restrictTo annotations and the values that a sample must have one of. A sample that does not is left out
      */
-    public static @NotNull List<SamplePoint> getAbundancePoints(int runId, @NotNull String prismGroupId, @NotNull String annotation,
+    public static @NotNull List<AbundancePoint> getAbundancePoints(int runId, @NotNull String prismGroupId, @NotNull String annotation,
                                                                 @NotNull Map<String, List<String>> restrictTo)
     {
-        SQLFragment sql = new SQLFragment("SELECT S.ReplicateName, A.Value AS GroupValue, PA.Value FROM ")
+        SQLFragment sql = new SQLFragment("SELECT S.Id AS SampleId, S.ReplicateName, S.SampleType, A.Value AS GroupValue, PA.Value FROM ")
                 .append(getTableInfoProteinAbundance(), "PA")
                 .append(" INNER JOIN ").append(getTableInfoProteinGroup(), "G").append(" ON G.Id = PA.ProteinGroupId")
                 .append(" INNER JOIN ").append(getTableInfoSample(), "S").append(" ON S.Id = PA.SampleId")
@@ -201,7 +206,19 @@ public class SkylinePrismManager
             }
         });
         sql.append(" ORDER BY S.RunOrder, S.ReplicateName");
-        return new SqlSelector(getSchema(), sql).getArrayList(SamplePoint.class);
+        return new SqlSelector(getSchema(), sql).getArrayList(AbundancePoint.class);
+    }
+
+    /** @return for each sample of the run that has annotations, its annotation values by annotation name */
+    public static @NotNull Map<Integer, Map<String, String>> getSampleAnnotations(int runId)
+    {
+        SQLFragment sql = new SQLFragment("SELECT A.SampleId, A.Name, A.Value FROM ").append(getTableInfoSampleAnnotation(), "A")
+                .append(" INNER JOIN ").append(getTableInfoSample(), "S").append(" ON S.Id = A.SampleId")
+                .append(" WHERE S.AnalysisRunId = ? ORDER BY A.Name").add(runId);
+        Map<Integer, Map<String, String>> annotations = new HashMap<>();
+        new SqlSelector(getSchema(), sql).forEach(rs ->
+                annotations.computeIfAbsent(rs.getInt(1), id -> new LinkedHashMap<>()).put(rs.getString(2), rs.getString(3)));
+        return annotations;
     }
 
     /** A targetedms peptide group whose protein accession matches a feature. */

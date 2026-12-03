@@ -61,6 +61,7 @@ import org.labkey.api.view.VBox;
 import org.labkey.api.view.WebPartView;
 import org.labkey.skylineprism.PrismParameterSummary.AnalysisInformation;
 import org.labkey.skylineprism.PrismParameterSummary.QuantInformation;
+import org.labkey.skylineprism.SkylinePrismManager.AbundancePoint;
 import org.labkey.skylineprism.SkylinePrismManager.SamplePoint;
 import org.labkey.skylineprism.SkylinePrismManager.SkylineProtein;
 import org.labkey.skylineprism.importer.PrismImporter;
@@ -87,6 +88,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -131,6 +133,9 @@ public class SkylinePrismController extends SpringActionController
     {
         return value == null ? "" : new DecimalFormat(ABUNDANCE_FORMAT).format(value);
     }
+    // An annotation with more values than this among the plotted samples is not offered as a color for the points.
+    private static final int MAX_COLOR_GROUPS = 10;
+    private static final String SAMPLE_TYPE_UNKNOWN = "unknown type";
     private static final String REGION_HITS = "Hits";
     private static final String REGION_RESULTS = "Results";
     private static final int GRID_PAGE_SIZE = 20;
@@ -537,27 +542,43 @@ public class SkylinePrismController extends SpringActionController
         private @Nullable WebPartView<?> trendView(ContrastDesign design, String featureName)
         {
             String trendOver = Objects.requireNonNull(design.trendOver());
-            List<SamplePoint> abundances = SkylinePrismManager.getAbundancePoints(_run.id(), _result.featureId(), trendOver, design.restrictTo());
+            List<AbundancePoint> abundances = SkylinePrismManager.getAbundancePoints(_run.id(), _result.featureId(), trendOver, design.restrictTo());
+            Map<Integer, Map<String, String>> annotations = SkylinePrismManager.getSampleAnnotations(_run.id());
             JSONArray json = new JSONArray();
             List<Renderable> rows = new ArrayList<>();
-            int withoutNumber = 0;
-            for (SamplePoint p : abundances)
+            // The samples that are not plotted, counted by sample type.
+            Map<String, Integer> withoutNumber = new TreeMap<>();
+            // For each annotation, the values that the plotted samples have.
+            Map<String, Set<String>> annotationValues = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+            for (AbundancePoint p : abundances)
             {
                 Double x = PrismOutputParser.parseDouble(StringUtils.trimToNull(p.groupValue()));
                 if (x == null || x.isInfinite() || p.value() == null)
                 {
-                    withoutNumber++;
+                    withoutNumber.merge(StringUtils.defaultIfBlank(p.sampleType(), SAMPLE_TYPE_UNKNOWN), 1, Integer::sum);
                     continue;
                 }
-                json.put(new JSONObject().put("x", x).put("sample", p.replicateName()).put("value", p.value()));
+                Map<String, String> sampleAnnotations = annotations.getOrDefault(p.sampleId(), Map.of());
+                sampleAnnotations.forEach((name, value) ->
+                        annotationValues.computeIfAbsent(name, n -> new LinkedHashSet<>()).add(StringUtils.defaultString(value)));
+                json.put(new JSONObject().put("x", x).put("sample", p.replicateName()).put("value", p.value())
+                        .put("annotations", new JSONObject(sampleAnnotations)));
                 rows.add(TR(TD(p.replicateName()), TD(p.groupValue()), TD(formatAbundance(p.value()))));
             }
             if (json.isEmpty())
             {
                 return null;
             }
+            // An annotation can color the points when it separates them into a few groups. The trend column is the x-axis.
+            JSONArray colorColumns = new JSONArray();
+            annotationValues.forEach((name, values) -> {
+                if (!name.equalsIgnoreCase(trendOver) && values.size() > 1 && values.size() <= MAX_COLOR_GROUPS)
+                {
+                    colorColumns.put(name);
+                }
+            });
             JspView<TrendPlotBean> plot = new JspView<>("/org/labkey/skylineprism/view/trendPlot.jsp",
-                    new TrendPlotBean(featureName, _contrast.name(), json, trendOver, withoutNumber));
+                    new TrendPlotBean(featureName, _contrast.name(), json, trendOver, new JSONObject(withoutNumber), colorColumns));
             HtmlView table = new HtmlView(DETAILS(SUMMARY(cl(DISCLOSURE_CLASS).at(style, DISCLOSURE_STYLE), "Per-sample values (table)"),
                     TABLE(cl("labkey-data-region-legacy", "labkey-show-borders"),
                             THEAD(TR(TH(at(scope, "col"), "Sample"), TH(at(scope, "col"), trendOver), TH(at(scope, "col"), "Abundance"))),
@@ -714,9 +735,11 @@ public class SkylinePrismController extends SpringActionController
 
     /**
      * The bean of trendPlot.jsp. Each point has x, the sample's value of the trend column, the sample and the abundance.
-     * samplesWithoutNumber is the number of samples that are not plotted because their value of the column is not a number.
+     * samplesWithoutNumber has, for each sample type, the number of samples that are not plotted because their value of
+     * the column is not a number. colorColumns are the annotations that can color the points.
      */
-    public record TrendPlotBean(String featureName, String contrastName, JSONArray points, String trendOver, int samplesWithoutNumber) {}
+    public record TrendPlotBean(String featureName, String contrastName, JSONArray points, String trendOver, JSONObject samplesWithoutNumber,
+                                JSONArray colorColumns) {}
 
     /** The bean of abundancePlot.jsp. Each point has the arm, the sample and the value. */
     public record AbundancePlotBean(String featureName, String contrastName, JSONArray points, List<String> arms, String xLabel) {}
