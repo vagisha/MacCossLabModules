@@ -23,10 +23,8 @@ import org.labkey.api.module.DefaultModule;
 import org.labkey.api.module.ModuleContext;
 import org.labkey.api.pipeline.PipelineService;
 import org.labkey.api.view.WebPartFactory;
-import org.labkey.skylineprism.importer.PrismCsvReader;
 import org.labkey.skylineprism.importer.PrismImporter;
 import org.labkey.skylineprism.importer.PrismOutputParser;
-import org.labkey.skylineprism.importer.PrismParquetReader;
 import org.labkey.skylineprism.pipeline.PrismPipelineProvider;
 import org.labkey.skylineprism.query.GeneListDisplayColumn;
 import org.labkey.skylineprism.view.PrismRunsWebPart;
@@ -84,7 +82,6 @@ public class SkylinePrismModule extends DefaultModule
     public @NotNull Set<Class<?>> getUnitTests()
     {
         return Set.of(
-                PrismCsvReader.TestCase.class,
                 PrismOutputParser.TestCase.class,
                 GeneListDisplayColumn.TestCase.class,
                 PrismParameterSummary.TestCase.class
@@ -96,8 +93,7 @@ public class SkylinePrismModule extends DefaultModule
     {
         return Set.of(
                 PrismImporter.IntegrationTestCase.class,
-                SkylinePrismManager.TestCase.class,
-                PrismParquetReader.TestCase.class
+                SkylinePrismManager.TestCase.class
         );
     }
 

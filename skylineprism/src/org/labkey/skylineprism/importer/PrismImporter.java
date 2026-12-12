@@ -16,6 +16,7 @@
 
 package org.labkey.skylineprism.importer;
 
+import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -46,18 +47,13 @@ import org.labkey.api.data.Table;
 import org.labkey.api.data.TableInfo;
 import org.labkey.api.security.User;
 import org.labkey.skylineprism.SkylinePrismManager;
-import org.labkey.skylineprism.importer.PrismOutputParser.ContrastInfo;
-import org.labkey.skylineprism.importer.PrismOutputParser.DifferentialFile;
-import org.labkey.skylineprism.importer.PrismOutputParser.DifferentialInfo;
-import org.labkey.skylineprism.importer.PrismOutputParser.EnrichmentInfo;
-import org.labkey.skylineprism.importer.PrismOutputParser.ProteinGroupInfo;
 import org.labkey.skylineprism.importer.PrismOutputParser.RunInfo;
-import org.labkey.skylineprism.importer.PrismOutputParser.SampleInfo;
+import org.proteowizard.skylineprism.PrismQuant;
+import org.proteowizard.skylineprism.PrismRun;
+import org.proteowizard.skylineprism.SkylinePrism;
 
-import java.io.BufferedReader;
 import java.io.FileNotFoundException;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -66,14 +62,20 @@ import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.TreeMap;
 
 /**
- * Copies the results in a Skyline-PRISM output directory to the skylineprism tables, in one transaction.
+ * Copies the results in a Skyline-PRISM output directory to the skylineprism tables, in one transaction. The samples,
+ * the protein groups, the abundances and the differential result are read with the SkylinePrism library, which is
+ * Skyline-PRISM's own reader. parameters.json, panorama.json and quant_parameters.json are read here, because the pages
+ * display values from their text.
  * <p>
  * An output directory is one AnalysisRun, found again by its path in the folder's file root. Skyline-PRISM keeps only
  * the latest contrast in the quant directory, so a second import of a directory adds or replaces that one contrast and
@@ -89,14 +91,27 @@ public class PrismImporter
     private static final String CORRECTED_PROTEINS_PARQUET = "corrected_proteins.parquet";
     private static final String QUANT_DIRECTORY = "quant";
     private static final String QUANT_PARAMETERS_JSON = "quant_parameters.json";
-    private static final String DIFFERENTIAL_CSV = "differential.csv";
-    private static final String DIFFERENTIAL_VALUES_CSV = "differential_values.csv";
-    private static final String ENRICHMENT_TERMS_CSV = "enrichment_terms.csv";
 
-    private static final String COL_FEATURE_ID = "feature_id";
-    private static final String COL_LABEL = "label";
-    private static final String COL_PROTEIN_GROUP = "protein_group";
+    private static final String NOT_AVAILABLE = "NA";
+    private static final String LIST_SEPARATOR = ";";
+    private static final String HEADER_LINE_PREFIX = "# ";
+    private static final Set<String> SAMPLE_FIXED_COLUMNS = Set.of("sample", "sample_type", "batch", "acquired_time", "run_order");
     private static final int SAMPLE_VALUE_BATCH_SIZE = 5000;
+
+    /** One sample of the run. The annotations are the metadata columns after the fixed ones, in file order. */
+    private record SampleInfo(@NotNull String prismSampleId, @NotNull String replicateName, @Nullable String sourceDocument,
+                              @Nullable String sampleType, @Nullable String batch, @Nullable Timestamp acquiredTime,
+                              @Nullable Integer runOrder, @NotNull Map<String, String> annotations) {}
+
+    /** The abundance of each feature in each sample. values has one row per feature and one column per sample. */
+    private record Abundances(@NotNull List<String> featureIds, @NotNull List<String> sampleIds, double[][] values) {}
+
+    /** The differential result in the quant directory. roles has the role of each sample of abundances in the contrast. */
+    private record ContrastInfo(@NotNull String name, @Nullable String featureLevel, @Nullable String design, @Nullable String testMethod,
+                                @Nullable String prior, @Nullable String correction, @Nullable String hitRule, @Nullable String json,
+                                @NotNull List<String> headerLines, @NotNull List<PrismQuant.Row> rows,
+                                @NotNull List<PrismQuant.EnrichmentTerm> terms, @NotNull PrismQuant.Role[] roles,
+                                @NotNull Abundances abundances) {}
 
     private final Container _container;
     private final User _user;
@@ -115,6 +130,7 @@ public class PrismImporter
      * @param filePath the path of the directory relative to the folder's file root, with / as the separator
      * @return the Id of the AnalysisRun row
      * @throws FileNotFoundException if the directory has no parameters.json
+     * @throws SkylinePrism.PrismException if the library cannot read the directory
      */
     public int importDirectory(@NotNull Path directory, @NotNull String filePath) throws IOException, SQLException
     {
@@ -129,28 +145,24 @@ public class PrismImporter
         Path panoramaFile = optionalFile(directory, PANORAMA_JSON);
         String publishId = panoramaFile == null ? null : PrismOutputParser.parsePublishId(Files.readString(panoramaFile));
 
-        Path samplesFile = optionalFile(directory, SAMPLE_METADATA_CSV);
-        List<SampleInfo> samples = samplesFile == null ? null : PrismOutputParser.parseSamples(newReader(samplesFile));
-
-        Path groupsFile = optionalFile(directory, PROTEIN_GROUPS_CSV);
-        List<ProteinGroupInfo> groups = groupsFile == null ? List.of() : PrismOutputParser.parseProteinGroups(newReader(groupsFile));
-
-        Path abundancesFile = optionalFile(directory, CORRECTED_PROTEINS_PARQUET);
-
-        Path quantDirectory = directory.resolve(QUANT_DIRECTORY);
-        Path quantParametersFile = optionalFile(quantDirectory, QUANT_PARAMETERS_JSON);
-        Path differentialFile = optionalFile(quantDirectory, DIFFERENTIAL_CSV);
+        List<SampleInfo> samples;
+        List<PrismRun.ProteinGroup> groups;
+        Abundances abundances;
         ContrastInfo contrast = null;
-        DifferentialFile differential = null;
-        if (quantParametersFile != null && differentialFile != null)
+        try (PrismRun prismRun = PrismRun.open(directory, PrismRun.Level.PROTEIN))
         {
-            contrast = PrismOutputParser.parseQuantParameters(Files.readString(quantParametersFile));
-            differential = PrismOutputParser.parseDifferential(newReader(differentialFile));
-        }
-        else
-        {
-            _log.info("No contrast was imported. A contrast needs both {} and {} in the {} directory.",
-                    QUANT_PARAMETERS_JSON, DIFFERENTIAL_CSV, QUANT_DIRECTORY);
+            _log.info("Reading {} with the SkylinePrism library, version {}", directory.getFileName(), SkylinePrism.getVersion());
+            samples = readSamples(prismRun);
+            groups = prismRun.getProteinGroups();
+            abundances = readAbundances(prismRun);
+            if (prismRun.getQuantNames().contains(QUANT_DIRECTORY))
+            {
+                contrast = readContrast(directory, prismRun, abundances);
+            }
+            else
+            {
+                _log.info("No contrast was imported. The directory has no differential result in a {} directory.", QUANT_DIRECTORY);
+            }
         }
 
         try (DbScope.Transaction transaction = _schema.getScope().ensureTransaction())
@@ -161,17 +173,100 @@ public class PrismImporter
             saveInputs(runId, run.sourceFiles());
             Map<String, Integer> sampleIds = saveSamples(runId, samples);
             saveProteinGroups(runId, groups);
-            if (abundancesFile != null)
-            {
-                saveProteinAbundances(runId, abundancesFile, sampleIds);
-            }
+            saveProteinAbundances(runId, abundances, sampleIds);
             if (contrast != null)
             {
-                saveContrast(runId, contrast, differential, sampleIds, quantDirectory);
+                saveContrast(runId, contrast, sampleIds);
             }
             transaction.commit();
             return runId;
         }
+    }
+
+    /** @throws IllegalArgumentException if a sample id is in the run more than once */
+    private static List<SampleInfo> readSamples(PrismRun prismRun) throws IOException
+    {
+        List<String> columns = prismRun.getMetadataColumns();
+        Map<String, List<String>> values = new LinkedHashMap<>();
+        for (int i = 0; i < columns.size(); i++)
+        {
+            values.put(columns.get(i), prismRun.getMetadataValues(i));
+        }
+        List<String> annotationColumns = columns.stream().filter(c -> !SAMPLE_FIXED_COLUMNS.contains(c)).toList();
+
+        List<SampleInfo> samples = new ArrayList<>();
+        Set<String> sampleIds = new HashSet<>();
+        List<PrismRun.Sample> prismSamples = prismRun.getSamples();
+        for (int i = 0; i < prismSamples.size(); i++)
+        {
+            PrismRun.Sample sample = prismSamples.get(i);
+            if (!sampleIds.add(sample.sampleId()))
+            {
+                throw new IllegalArgumentException(SAMPLE_METADATA_CSV + " has the sample_id '" + sample.sampleId() + "' more than once");
+            }
+            Map<String, String> annotations = new LinkedHashMap<>();
+            for (String column : annotationColumns)
+            {
+                String value = StringUtils.trimToNull(values.get(column).get(i));
+                if (value != null)
+                {
+                    annotations.put(column, value);
+                }
+            }
+            samples.add(new SampleInfo(sample.sampleId(), sample.replicate(), StringUtils.trimToNull(sample.document()),
+                    metadataValue(values, "sample_type", i), metadataValue(values, "batch", i),
+                    PrismOutputParser.parseLocalDateTime(metadataValue(values, "acquired_time", i)),
+                    PrismOutputParser.parseInteger(metadataValue(values, "run_order", i)), annotations));
+        }
+        return samples;
+    }
+
+    private static @Nullable String metadataValue(Map<String, List<String>> values, String column, int sampleIndex)
+    {
+        List<String> columnValues = values.get(column);
+        return columnValues == null ? null : StringUtils.trimToNull(columnValues.get(sampleIndex));
+    }
+
+    private static Abundances readAbundances(PrismRun prismRun) throws IOException
+    {
+        List<String> featureIds = prismRun.getFeatures().stream().map(PrismRun.Feature::featureId).toList();
+        List<String> sampleIds = prismRun.getSamples().stream().map(PrismRun.Sample::sampleId).toList();
+        return new Abundances(featureIds, sampleIds, prismRun.getAbundances());
+    }
+
+    private ContrastInfo readContrast(Path directory, PrismRun proteinRun, Abundances proteinAbundances) throws IOException
+    {
+        try (PrismQuant quant = proteinRun.openQuant(QUANT_DIRECTORY))
+        {
+            return readContrast(directory, quant, proteinAbundances);
+        }
+        catch (SkylinePrism.PrismException proteinLevelError)
+        {
+            // The library opens a result only from a run at the level the result was made from, and the level is not known before it opens.
+            try (PrismRun peptideRun = PrismRun.open(directory, PrismRun.Level.PEPTIDE);
+                 PrismQuant quant = peptideRun.openQuant(QUANT_DIRECTORY))
+            {
+                return readContrast(directory, quant, readAbundances(peptideRun));
+            }
+            catch (SkylinePrism.PrismException peptideLevelError)
+            {
+                proteinLevelError.addSuppressed(peptideLevelError);
+                throw proteinLevelError;
+            }
+        }
+    }
+
+    private ContrastInfo readContrast(Path directory, PrismQuant quant, Abundances abundances) throws IOException
+    {
+        Path parametersFile = optionalFile(directory.resolve(QUANT_DIRECTORY), QUANT_PARAMETERS_JSON);
+        // prior_used is the prior that ran. It differs from prior when the requested one could not be fitted.
+        String priorUsed = StringUtils.trimToNull(quant.getPriorUsed());
+        List<String> headerLines = quant.getHeaderLines().stream().map(line -> HEADER_LINE_PREFIX + line).toList();
+        return new ContrastInfo(quant.getContrast(), StringUtils.trimToNull(quant.getLevel()), StringUtils.trimToNull(quant.getDesignName()),
+                StringUtils.trimToNull(quant.getTest()), priorUsed != null ? priorUsed : StringUtils.trimToNull(quant.getPrior()),
+                StringUtils.trimToNull(quant.getCorrection()), StringUtils.trimToNull(quant.getHitRule()),
+                parametersFile == null ? null : Files.readString(parametersFile), headerLines, quant.getRows(),
+                quant.hasEnrichment() ? quant.getEnrichmentTerms() : List.of(), quant.getSampleDesign().roles(), abundances);
     }
 
     private int saveRun(RunInfo run, String name, String filePath, @Nullable String publishId)
@@ -235,19 +330,12 @@ public class PrismImporter
     }
 
     /**
-     * Makes the run's Sample rows match the file, or leaves them as saved when there is no file. A sample that is
-     * already saved keeps its row, so the SampleValue rows of the contrasts imported earlier still reference it.
-     * @param samples the rows of sample_metadata.csv, or null if the directory has no such file
+     * Makes the run's Sample rows match the samples of the run. A sample that is already saved keeps its row, so the
+     * SampleValue rows of the contrasts imported earlier still reference it.
      * @return the Id of each Sample row by Skyline-PRISM sample id
      */
-    private Map<String, Integer> saveSamples(int runId, @Nullable List<SampleInfo> samples) throws SQLException
+    private Map<String, Integer> saveSamples(int runId, List<SampleInfo> samples) throws SQLException
     {
-        if (samples == null)
-        {
-            Map<String, Integer> savedIds = selectSampleIds(runId);
-            _log.info("Kept the {} saved samples.", savedIds.size());
-            return savedIds;
-        }
         String table = SkylinePrismManager.getTableInfoSample().getSelectName();
         Map<String, Integer> savedIds = selectSampleIds(runId);
         List<List<Object>> inserts = new ArrayList<>();
@@ -298,17 +386,24 @@ public class PrismImporter
                 + " WHERE AnalysisRunId = ?", runId).getValueMap();
     }
 
-    private void saveProteinGroups(int runId, List<ProteinGroupInfo> groups) throws SQLException
+    /** @throws IllegalArgumentException if a group id is in the run more than once */
+    private void saveProteinGroups(int runId, List<PrismRun.ProteinGroup> groups) throws SQLException
     {
         String table = SkylinePrismManager.getTableInfoProteinGroup().getSelectName();
         new SqlExecutor(_schema).execute("DELETE FROM " + table + " WHERE AnalysisRunId = ?", runId);
         List<List<Object>> rows = new ArrayList<>();
-        for (ProteinGroupInfo group : groups)
+        Set<String> groupIds = new HashSet<>();
+        for (PrismRun.ProteinGroup group : groups)
         {
-            rows.add(Arrays.asList(runId, group.prismGroupId(), group.leadingProtein(), group.leadingAccession(), group.leadingGene(),
-                    group.leadingName(), group.leadingDescription(), group.memberProteins(), group.subsumedProteins(),
-                    integer(group.peptideCount()), integer(group.uniquePeptideCount()), integer(group.razorPeptideCount()),
-                    integer(group.allMappedPeptideCount())));
+            if (!groupIds.add(group.groupId()))
+            {
+                throw new IllegalArgumentException(PROTEIN_GROUPS_CSV + " has the GroupID '" + group.groupId() + "' more than once");
+            }
+            // The library has no value for the NAllMappedPeptides column of the file.
+            rows.add(Arrays.asList(runId, group.groupId(), text(group.leadingProtein()), text(group.leadingUniProtId()),
+                    text(group.leadingGeneName()), text(group.leadingName()), text(group.leadingDescription()),
+                    joined(group.memberProteins()), joined(group.subsumedProteins()), group.peptideCount(),
+                    group.uniquePeptideCount(), group.razorPeptideCount(), integer(null)));
         }
         Table.batchExecute(_schema, "INSERT INTO " + table
                 + " (AnalysisRunId, PrismGroupId, LeadingProtein, LeadingAccession, LeadingGene, LeadingName, LeadingDescription,"
@@ -318,77 +413,55 @@ public class PrismImporter
     }
 
     /**
-     * Reads corrected_proteins.parquet, which has one row per protein group and one column per sample, into one row
-     * per value. saveProteinGroups has already deleted the ProteinAbundance rows of the earlier import, with the
-     * ProteinGroup rows that they reference.
+     * Saves the protein matrix as one row per value. saveProteinGroups has already deleted the ProteinAbundance rows of
+     * the earlier import, with the ProteinGroup rows that they reference.
      */
-    private void saveProteinAbundances(int runId, Path abundancesFile, Map<String, Integer> sampleIds) throws IOException, SQLException
+    private void saveProteinAbundances(int runId, Abundances abundances, Map<String, Integer> sampleIds) throws SQLException
     {
         String sql = "INSERT INTO " + SkylinePrismManager.getTableInfoProteinAbundance().getSelectName()
                 + " (ProteinGroupId, SampleId, Value) VALUES (?, ?, ?)";
         Map<String, Integer> groupIds = new SqlSelector(_schema, "SELECT PrismGroupId, Id FROM "
                 + SkylinePrismManager.getTableInfoProteinGroup().getSelectName() + " WHERE AnalysisRunId = ?", runId).getValueMap();
-        try (PrismParquetReader parquet = new PrismParquetReader(abundancesFile))
-        {
-            if (!parquet.hasColumn(COL_PROTEIN_GROUP))
-            {
-                throw new IllegalArgumentException(CORRECTED_PROTEINS_PARQUET + " has no " + COL_PROTEIN_GROUP + " column");
-            }
-            // The columns of double values are the samples. The Sample row of each one that is a sample of the run.
-            Map<String, Integer> columnSampleIds = new LinkedHashMap<>();
-            for (String column : parquet.getDoubleColumns())
-            {
-                Integer sampleId = sampleIds.get(column);
-                if (sampleId == null)
-                {
-                    _log.warn("Skipped column '{}' of {}. It is not a sample in {}.", column, CORRECTED_PROTEINS_PARQUET, SAMPLE_METADATA_CSV);
-                }
-                else
-                {
-                    columnSampleIds.put(column, sampleId);
-                }
-            }
+        Integer[] columnSampleIds = abundances.sampleIds().stream().map(sampleIds::get).toArray(Integer[]::new);
 
-            List<List<Object>> values = new ArrayList<>();
-            int valueCount = 0;
-            int groupCount = 0;
-            int skippedGroups = 0;
-            while (parquet.nextRow())
+        List<List<Object>> values = new ArrayList<>();
+        int valueCount = 0;
+        int groupCount = 0;
+        int skippedGroups = 0;
+        for (int f = 0; f < abundances.featureIds().size(); f++)
+        {
+            Integer groupId = groupIds.get(abundances.featureIds().get(f));
+            if (groupId == null)
             {
-                Integer groupId = groupIds.get(parquet.getString(COL_PROTEIN_GROUP));
-                if (groupId == null)
+                skippedGroups++;
+                continue;
+            }
+            groupCount++;
+            double[] row = abundances.values()[f];
+            for (int s = 0; s < columnSampleIds.length; s++)
+            {
+                if (columnSampleIds[s] != null && !Double.isNaN(row[s]))
                 {
-                    skippedGroups++;
-                    continue;
-                }
-                groupCount++;
-                for (Map.Entry<String, Integer> column : columnSampleIds.entrySet())
-                {
-                    Double value = parquet.getDouble(column.getKey());
-                    if (value != null && !value.isNaN())
-                    {
-                        values.add(Arrays.asList(groupId, column.getValue(), value));
-                    }
-                }
-                if (values.size() >= SAMPLE_VALUE_BATCH_SIZE)
-                {
-                    Table.batchExecute(_schema, sql, values);
-                    valueCount += values.size();
-                    values.clear();
+                    values.add(Arrays.asList(groupId, columnSampleIds[s], row[s]));
                 }
             }
-            Table.batchExecute(_schema, sql, values);
-            valueCount += values.size();
-            _log.info("Protein abundances: {} for {} protein groups and {} samples", valueCount, groupCount, columnSampleIds.size());
-            if (skippedGroups > 0)
+            if (values.size() >= SAMPLE_VALUE_BATCH_SIZE)
             {
-                _log.warn("Skipped {} rows of {}. Their protein groups are not in {}.", skippedGroups, CORRECTED_PROTEINS_PARQUET, PROTEIN_GROUPS_CSV);
+                Table.batchExecute(_schema, sql, values);
+                valueCount += values.size();
+                values.clear();
             }
+        }
+        Table.batchExecute(_schema, sql, values);
+        valueCount += values.size();
+        _log.info("Protein abundances: {} for {} protein groups and {} samples", valueCount, groupCount, columnSampleIds.length);
+        if (skippedGroups > 0)
+        {
+            _log.warn("Skipped the abundances of {} protein groups. They are not in the protein groups of the run.", skippedGroups);
         }
     }
 
-    private void saveContrast(int runId, ContrastInfo contrast, DifferentialFile differential, Map<String, Integer> sampleIds,
-                              Path quantDirectory) throws IOException, SQLException
+    private void saveContrast(int runId, ContrastInfo contrast, Map<String, Integer> sampleIds) throws SQLException
     {
         TableInfo table = SkylinePrismManager.getTableInfoContrast();
         Integer savedId = selectContrastId(runId, contrast);
@@ -413,17 +486,17 @@ public class PrismImporter
         row.put("Correction", contrast.correction());
         row.put("HitRule", contrast.hitRule());
         row.put("Parameters", contrast.json());
-        row.put("HeaderLines", String.join("\n", differential.headerLines()));
-        row.put("TestedCount", differential.rows().size());
+        row.put("HeaderLines", String.join("\n", contrast.headerLines()));
+        row.put("TestedCount", contrast.rows().size());
         Table.insert(_user, table, row);
         int contrastId = Objects.requireNonNull(selectContrastId(runId, contrast));
 
         String resultTable = SkylinePrismManager.getTableInfoDifferentialResult().getSelectName();
         List<List<Object>> results = new ArrayList<>();
-        for (DifferentialInfo result : differential.rows())
+        for (PrismQuant.Row result : contrast.rows())
         {
-            results.add(Arrays.asList(contrastId, result.featureId(), result.label(), result.gene(), result.protein(),
-                    result.accession(), number(result.log2Fc()), number(result.fc()), number(result.aveExpr()),
+            results.add(Arrays.asList(contrastId, result.featureId(), text(result.label()), text(result.gene()), text(result.protein()),
+                    text(result.accession()), number(result.log2fc()), number(result.fc()), number(result.aveExpr()),
                     number(result.statistic()), number(result.pValue()), number(result.adjPValue()), number(result.meanA()),
                     number(result.meanB())));
         }
@@ -432,35 +505,10 @@ public class PrismImporter
                 + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", results);
         _log.info("Differential results: {}", results.size());
 
-        Path valuesFile = quantDirectory.resolve(DIFFERENTIAL_VALUES_CSV);
-        if (Files.isRegularFile(valuesFile))
-        {
-            if (contrast.isTrend())
-            {
-                // Skyline-PRISM writes no per-sample values for a trend, and does not remove the file of the contrast before it.
-                _log.info("Ignored {}. The design is a trend, so the file is from an earlier contrast.", DIFFERENTIAL_VALUES_CSV);
-            }
-            else
-            {
-                Map<String, Integer> resultIds = new SqlSelector(_schema, "SELECT FeatureId, Id FROM " + resultTable
-                        + " WHERE ContrastId = ?", contrastId).getValueMap();
-                saveSampleValues(valuesFile, resultIds, sampleIds);
-            }
-        }
-
-        Path enrichmentFile = quantDirectory.resolve(ENRICHMENT_TERMS_CSV);
-        if (Files.isRegularFile(enrichmentFile))
-        {
-            if (contrast.enrichmentEnabled())
-            {
-                saveEnrichmentTerms(contrastId, PrismOutputParser.parseEnrichmentTerms(newReader(enrichmentFile)));
-            }
-            else
-            {
-                _log.info("Ignored {}. Enrichment is not enabled in {}, so the file is from an earlier contrast.",
-                        ENRICHMENT_TERMS_CSV, QUANT_PARAMETERS_JSON);
-            }
-        }
+        Map<String, Integer> resultIds = new SqlSelector(_schema, "SELECT FeatureId, Id FROM " + resultTable
+                + " WHERE ContrastId = ?", contrastId).getValueMap();
+        saveSampleValues(contrast, resultIds, sampleIds);
+        saveEnrichmentTerms(contrastId, contrast.terms());
     }
 
     /** A contrast is the same one when its name and its feature level match. The name does not include the level. */
@@ -471,86 +519,77 @@ public class PrismImporter
                 runId, contrast.name(), contrast.featureLevel()).getObject(Integer.class);
     }
 
-    /** Reads differential_values.csv, which has one row per feature and one column per sample, into one row per value. */
-    private void saveSampleValues(Path valuesFile, Map<String, Integer> resultIds, Map<String, Integer> sampleIds)
-            throws IOException, SQLException
+    /**
+     * Saves the abundance of each tested feature in each sample of the two groups, one row per value. A trend has
+     * no sample in either group, so it has no rows.
+     */
+    private void saveSampleValues(ContrastInfo contrast, Map<String, Integer> resultIds, Map<String, Integer> sampleIds) throws SQLException
     {
-        String sql = "INSERT INTO " + SkylinePrismManager.getTableInfoSampleValue().getSelectName()
-                + " (DifferentialResultId, SampleId, Value) VALUES (?, ?, ?)";
-        try (PrismCsvReader csv = new PrismCsvReader(newReader(valuesFile)))
+        Abundances abundances = contrast.abundances();
+        PrismQuant.Role[] roles = contrast.roles();
+        if (roles.length != abundances.sampleIds().size())
         {
-            if (!csv.hasColumn(COL_FEATURE_ID))
+            throw new IllegalArgumentException("The differential result has a role for " + roles.length + " samples and the run has "
+                    + abundances.sampleIds().size() + " samples");
+        }
+        // The Sample row of each sample in group A or group B. null for every other sample.
+        Integer[] columnSampleIds = new Integer[roles.length];
+        int sampleColumns = 0;
+        for (int s = 0; s < roles.length; s++)
+        {
+            if (roles[s] == PrismQuant.Role.A || roles[s] == PrismQuant.Role.B)
             {
-                throw new IllegalArgumentException(DIFFERENTIAL_VALUES_CSV + " has no " + COL_FEATURE_ID + " column");
-            }
-            List<String> columns = csv.getColumns();
-            // The Sample row of each column. null for feature_id, label and a column that is not a sample of the run.
-            Integer[] columnSampleIds = new Integer[columns.size()];
-            int sampleColumns = 0;
-            for (int i = 0; i < columns.size(); i++)
-            {
-                String column = columns.get(i);
-                if (COL_FEATURE_ID.equals(column) || COL_LABEL.equals(column))
-                {
-                    continue;
-                }
-                columnSampleIds[i] = sampleIds.get(column);
-                if (columnSampleIds[i] == null)
-                {
-                    _log.warn("Skipped column '{}' of {}. It is not a sample in {}.", column, DIFFERENTIAL_VALUES_CSV, SAMPLE_METADATA_CSV);
-                }
-                else
-                {
-                    sampleColumns++;
-                }
-            }
-
-            List<List<Object>> values = new ArrayList<>();
-            int valueCount = 0;
-            int featureCount = 0;
-            int skippedFeatures = 0;
-            PrismCsvReader.Row row;
-            while ((row = csv.nextRow()) != null)
-            {
-                Integer resultId = resultIds.get(row.get(COL_FEATURE_ID));
-                if (resultId == null)
-                {
-                    skippedFeatures++;
-                    continue;
-                }
-                featureCount++;
-                for (int i = 0; i < columnSampleIds.length; i++)
-                {
-                    Double value = columnSampleIds[i] == null ? null : PrismOutputParser.parseDouble(row.get(i));
-                    if (value != null)
-                    {
-                        values.add(Arrays.asList(resultId, columnSampleIds[i], value));
-                    }
-                }
-                if (values.size() >= SAMPLE_VALUE_BATCH_SIZE)
-                {
-                    Table.batchExecute(_schema, sql, values);
-                    valueCount += values.size();
-                    values.clear();
-                }
-            }
-            Table.batchExecute(_schema, sql, values);
-            valueCount += values.size();
-            _log.info("Sample values: {} for {} features and {} samples", valueCount, featureCount, sampleColumns);
-            if (skippedFeatures > 0)
-            {
-                _log.warn("Skipped {} rows of {}. Their features are not in {}.", skippedFeatures, DIFFERENTIAL_VALUES_CSV, DIFFERENTIAL_CSV);
+                columnSampleIds[s] = sampleIds.get(abundances.sampleIds().get(s));
+                sampleColumns++;
             }
         }
+        if (sampleColumns == 0)
+        {
+            return;
+        }
+
+        String sql = "INSERT INTO " + SkylinePrismManager.getTableInfoSampleValue().getSelectName()
+                + " (DifferentialResultId, SampleId, Value) VALUES (?, ?, ?)";
+        List<List<Object>> values = new ArrayList<>();
+        int valueCount = 0;
+        int featureCount = 0;
+        for (int f = 0; f < abundances.featureIds().size(); f++)
+        {
+            Integer resultId = resultIds.get(abundances.featureIds().get(f));
+            if (resultId == null)
+            {
+                continue;
+            }
+            featureCount++;
+            double[] row = abundances.values()[f];
+            for (int s = 0; s < columnSampleIds.length; s++)
+            {
+                if (columnSampleIds[s] != null && !Double.isNaN(row[s]))
+                {
+                    values.add(Arrays.asList(resultId, columnSampleIds[s], row[s]));
+                }
+            }
+            if (values.size() >= SAMPLE_VALUE_BATCH_SIZE)
+            {
+                Table.batchExecute(_schema, sql, values);
+                valueCount += values.size();
+                values.clear();
+            }
+        }
+        Table.batchExecute(_schema, sql, values);
+        valueCount += values.size();
+        _log.info("Sample values: {} for {} features and {} samples", valueCount, featureCount, sampleColumns);
     }
 
-    private void saveEnrichmentTerms(int contrastId, List<EnrichmentInfo> terms) throws SQLException
+    private void saveEnrichmentTerms(int contrastId, List<PrismQuant.EnrichmentTerm> terms) throws SQLException
     {
         List<List<Object>> rows = new ArrayList<>();
-        for (EnrichmentInfo term : terms)
+        for (PrismQuant.EnrichmentTerm term : terms)
         {
-            rows.add(Arrays.asList(contrastId, term.direction(), term.source(), term.termId(), term.termName(), number(term.pValue()),
-                    number(term.foldEnrichment()), integer(term.intersectionSize()), term.genes()));
+            // The direction column of enrichment_terms.csv has up or down, and the file has no such column when the terms are pooled.
+            String direction = term.direction() == PrismQuant.Direction.POOLED ? null : term.direction().name().toLowerCase(Locale.ROOT);
+            rows.add(Arrays.asList(contrastId, direction, term.source(), term.termId(), term.termName(), number(term.pValue()),
+                    number(term.foldEnrichment()), term.intersectionSize(), joined(term.genes())));
         }
         Table.batchExecute(_schema, "INSERT INTO " + SkylinePrismManager.getTableInfoEnrichmentTerm().getSelectName()
                 + " (ContrastId, Direction, Source, TermId, TermName, PValue, FoldEnrichment, IntersectionSize, Genes)"
@@ -570,17 +609,25 @@ public class PrismImporter
         return null;
     }
 
-    private static BufferedReader newReader(Path file) throws IOException
+    /** The library returns NA for an unknown protein group field and an empty value for an unknown gene in a result row. Both become null. */
+    private static @Nullable String text(@Nullable String value)
     {
-        return Files.newBufferedReader(file, StandardCharsets.UTF_8);
+        String trimmed = StringUtils.trimToNull(value);
+        return NOT_AVAILABLE.equals(trimmed) ? null : trimmed;
+    }
+
+    /** @return the values joined with a semicolon, or null for no values */
+    private static @Nullable String joined(List<String> values)
+    {
+        return values.isEmpty() ? null : String.join(LIST_SEPARATOR, values);
     }
 
     // Table.batchExecute binds a plain null as VARCHAR, which PostgreSQL rejects for a number or timestamp column.
     // These wrap a null value with the column's type.
 
-    private static Object number(@Nullable Double value)
+    private static Object number(double value)
     {
-        return value != null ? value : new Parameter.TypedValue(null, JdbcType.DOUBLE);
+        return !Double.isNaN(value) ? value : new Parameter.TypedValue(null, JdbcType.DOUBLE);
     }
 
     private static Object integer(@Nullable Integer value)

@@ -20,29 +20,39 @@ plugins {
     id 'org.labkey.build.module'
 }
 
+// The SkylinePrism library is resolved from this repository, and only the org.proteowizard group is.
+repositories {
+    exclusiveContent {
+        forRepository {
+            maven { url = "https://raw.githubusercontent.com/nickshulman/SkylineSideProjects/main/maven" }
+        }
+        filter { includeGroup "org.proteowizard" }
+    }
+}
+
 dependencies {
     BuildUtils.addExternalDependency(
         project,
         new ExternalDependency(
-            "dev.hardwood:hardwood-core:${hardwoodVersion}",
-            "Hardwood",
-            "Hardwood",
-            "https://hardwood.dev",
-            ExternalDependency.APACHE_2_LICENSE_NAME,
-            ExternalDependency.APACHE_2_LICENSE_URL,
-            "Reads the Parquet files written by Skyline-PRISM"
+            "org.proteowizard:SkylinePrism:${skylinePrismVersion}",
+            "SkylinePrism",
+            "ProteoWizard",
+            "https://github.com/maccoss/skyline-prism",
+            ExternalDependency.MIT_LICENSE_NAME,
+            ExternalDependency.MIT_LICENSE_URL,
+            "Reads Skyline-PRISM output directories with Skyline-PRISM's own code, through a native library"
         )
     )
     BuildUtils.addExternalDependency(
         project,
         new ExternalDependency(
-            "org.xerial.snappy:snappy-java:${snappyJavaVersion}",
-            "snappy-java",
-            "xerial.org",
-            "https://github.com/xerial/snappy-java",
+            "net.java.dev.jna:jna:${jnaVersion}",
+            "JNA",
+            "Java Native Access",
+            "https://github.com/java-native-access/jna",
             ExternalDependency.APACHE_2_LICENSE_NAME,
             ExternalDependency.APACHE_2_LICENSE_URL,
-            "Snappy decompression for the Parquet files written by Skyline-PRISM"
+            "Calls the native library of SkylinePrism"
         )
     )
     BuildUtils.addLabKeyDependency(project: project, config: "modules", depProjectPath: ":server:modules:targetedms", depProjectConfig: "published", depExtension: "module")
