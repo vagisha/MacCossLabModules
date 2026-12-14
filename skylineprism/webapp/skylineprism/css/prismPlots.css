@@ -1,0 +1,49 @@
+/*
+ * Copyright (c) 2026 LabKey Corporation
+ *
+ * Licensed under the Apache License, Version 2.0: http://www.apache.org/licenses/LICENSE-2.0
+ */
+
+/*
+ * The volcano plot and the enrichment charts of a contrast. Side by side when the web part is wide enough for both,
+ * one above the other otherwise. Side by side, the volcano plot stays in view while the charts beside it are scrolled.
+ */
+.skylineprism-contrast-plots {
+    container-type: inline-size;
+}
+
+.skylineprism-contrast-plots-columns {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+}
+
+@container (min-width: 1100px) {
+    .skylineprism-contrast-plots-columns.skylineprism-two-columns {
+        flex-direction: row;
+        align-items: flex-start;
+    }
+
+    .skylineprism-two-columns > .skylineprism-contrast-plots-column {
+        flex: 1 1 0;
+        min-width: 0;
+    }
+
+    .skylineprism-two-columns > .skylineprism-volcano-column {
+        position: sticky;
+        top: 0;
+    }
+}
+
+.skylineprism-term {
+    cursor: pointer;
+}
+
+.skylineprism-term:focus {
+    outline: none;
+}
+
+.skylineprism-term:focus-visible rect {
+    stroke: #000000;
+    stroke-width: 3;
+}

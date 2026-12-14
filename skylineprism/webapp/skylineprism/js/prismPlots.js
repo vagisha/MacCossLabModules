@@ -79,6 +79,23 @@ if (!LABKEY.skylineprism) {
     // Where a label is put relative to its point, in the order the places are tried.
     const LABEL_SIDES = ['above', 'aboveRight', 'aboveLeft', 'below', 'right', 'left'];
 
+    // The opacity of the enrichment terms and of the volcano hit labels that are not part of the selected term.
+    const UNSELECTED_OPACITY = 0.35;
+    // The color of the volcano points that are not part of the selected term. Lighter than OTHER_COLOR.
+    const UNSELECTED_POINT_COLOR = '#dcdcdc';
+    // The separator of the names in a gene value of differential.csv that holds more than one name.
+    const RESULT_GENE_SEPARATOR = ' / ';
+    // The separator of the names in the Genes value of an enrichment term.
+    const TERM_GENE_SEPARATOR = ';';
+
+    function splitNames(value, separator) {
+        if (value === null || value === undefined) {
+            return [];
+        }
+        return String(value).split(separator).map(function(name) { return name.trim(); })
+                .filter(function(name) { return name.length > 0; });
+    }
+
     function isNumber(value) {
         return typeof value === 'number' && isFinite(value);
     }
@@ -244,10 +261,51 @@ if (!LABKEY.skylineprism) {
         });
         const bounds = {left: grid.leftEdge, top: grid.topEdge, right: grid.rightEdge, bottom: grid.bottomEdge};
         placeVolcanoLabels(points, bounds, HIT_RADIUS * scale, LABEL_GAP * scale, LABELED_HITS).forEach(function(label) {
-            overlay.append('text').attr('x', (label.box.left + label.box.right) / 2).attr('y', label.box.bottom - 0.2 * fontSize)
+            overlay.append('text').datum(hits[label.index]).attr('class', 'skylineprism-hit-label').attr('x', (label.box.left + label.box.right) / 2).attr('y', label.box.bottom - 0.2 * fontSize)
                     .attr('text-anchor', 'middle').style('font-size', fontSize + 'px').style('font-weight', 'bold')
                     .style('fill', '#111111').text(hits[label.index].name);
         });
+    }
+
+    /**
+     * Grays out the points of the volcano plot that have no gene of an enrichment term, and fades the labels of those
+     * hits. The points that have one keep their color and are moved in front of the other points of their layer.
+     * svg - the d3 selection of the plot's svg element
+     * term - the term, with its gene names in genes, or null to display every point as drawn
+     * returns {results, genes}, the number of points that have a gene of the term and the number of the term's genes
+     *     that a point has
+     */
+    function markVolcanoPoints(svg, term) {
+        const termGenes = new Set(term === null ? [] : term.genes);
+        const foundGenes = new Set();
+        let results = 0;
+        function inTerm(point) {
+            const genes = point.genes.filter(function(gene) { return termGenes.has(gene); });
+            genes.forEach(function(gene) { foundGenes.add(gene); });
+            return genes.length > 0;
+        }
+        svg.selectAll('a.point').each(function(point) {
+            const path = this.querySelector('path');
+            if (!path || !point || !point.genes) {
+                return;
+            }
+            // The color that the point was drawn with, which differs between hits up, hits down and the other results.
+            if (!path.hasAttribute('data-color')) {
+                path.setAttribute('data-color', path.getAttribute('fill'));
+            }
+            const selected = term !== null && inTerm(point);
+            if (selected) {
+                results++;
+                this.parentNode.appendChild(this);
+            }
+            const color = term === null || selected ? path.getAttribute('data-color') : UNSELECTED_POINT_COLOR;
+            path.setAttribute('fill', color);
+            path.setAttribute('stroke', color);
+        });
+        svg.selectAll('text.skylineprism-hit-label').attr('opacity', function(hit) {
+            return term === null || hit.genes.some(function(gene) { return termGenes.has(gene); }) ? 1 : UNSELECTED_OPACITY;
+        });
+        return {results: results, genes: foundGenes.size};
     }
 
     /**
@@ -262,8 +320,25 @@ if (!LABKEY.skylineprism) {
      *     is below alpha and its absolute log2 fold change is at least minLog2Fc. The p-value is the adjusted one
      *     unless rawP is true. A hit is red when the change is positive and blue when it is negative. Without alpha,
      *     every point has the same color and no guide is drawn.
+     * config.onMark - called with the term and the result of markVolcanoPoints each time a term is marked, also when
+     *     the term was chosen before the plot was drawn
+     * returns {markTerm(term)}, which fades the points that have no gene of the term, or displays every point as
+     *     drawn for null
      */
     LABKEY.skylineprism.renderVolcanoPlot = function(config) {
+        // The svg element of the plot, set once the plot is drawn. A term chosen before that is marked when the plot
+        // is drawn.
+        let svg = null;
+        let markedTerm = null;
+        function markTerm(term) {
+            markedTerm = term;
+            if (svg !== null) {
+                const marked = markVolcanoPoints(svg, term);
+                if (config.onMark) {
+                    config.onMark(term, marked);
+                }
+            }
+        }
         const rule = config.rule || {};
         const hasHitRule = isNumber(rule.alpha) && rule.alpha > 0;
         const minLog2Fc = isNumber(rule.minLog2Fc) ? rule.minLog2Fc : 0;
@@ -291,6 +366,7 @@ if (!LABKEY.skylineprism) {
                     points.push({
                         id: row.Id.value,
                         name: String(row.Label.value || row.Gene.value || row.Accession.value || row.FeatureId.value),
+                        genes: splitNames(row.Gene.value, RESULT_GENE_SEPARATOR),
                         log2Fc: log2Fc,
                         p: p,
                         y: -Math.log10(Math.max(p, MIN_P_VALUE)),
@@ -365,11 +441,18 @@ if (!LABKEY.skylineprism) {
                 if (skipped > 0) {
                     showMessage(config, skipped + (skipped === 1 ? ' result is' : ' results are') + ' not plotted. A point needs a log2 fold change and a p-value.', false);
                 }
+                if (typeof d3 !== 'undefined') {
+                    svg = d3.select('#' + config.renderTo).select('svg');
+                    if (markedTerm !== null) {
+                        markTerm(markedTerm);
+                    }
+                }
             },
             failure: function(error) {
                 showMessage(config, 'The results could not be loaded. ' + (error && error.exception ? error.exception : ''), true);
             }
         });
+        return {markTerm: markTerm};
     };
 
     // The number of terms, the order, the shortened names, the p-value floor and the colors follow the enrichment bar
@@ -411,11 +494,15 @@ if (!LABKEY.skylineprism) {
     }
 
     /**
-     * One horizontal bar per term, the most significant at the top. -log10 of the p-value on the x-axis.
+     * One horizontal bar per term, the most significant at the top. -log10 of the p-value on the x-axis. A click on a
+     * bar or on its term name, or Enter or Space on a focused term, calls onSelect with the term. The element of each
+     * term is set on the term as element.
      * terms - [{name, source, termId, p, fold, size}], most significant first
      */
-    function enrichmentBarChart(terms, color, width, description) {
-        const longest = Math.max.apply(null, terms.map(function(t) { return Math.min(t.name.length, TERM_NAME_LENGTH); }));
+    function enrichmentBarChart(terms, color, width, description, onSelect) {
+        // A term name takes at most half the width of the chart.
+        const nameLength = Math.max(10, Math.min(TERM_NAME_LENGTH, Math.floor((width * 0.5 - 20) / (TERM_FONT_SIZE * 0.56))));
+        const longest = Math.max.apply(null, terms.map(function(t) { return Math.min(t.name.length, nameLength); }));
         const left = Math.min(Math.round(width * 0.5), Math.round(longest * TERM_FONT_SIZE * 0.56) + 20);
         const right = 25;
         const top = 10;
@@ -428,7 +515,7 @@ if (!LABKEY.skylineprism) {
         function x(value) {
             return left + value / maxX * plotWidthPx;
         }
-        const svg = svgElement('svg', {width: width, height: top + plotHeight + axisHeight, role: 'img', 'aria-label': description});
+        const svg = svgElement('svg', {width: width, height: top + plotHeight + axisHeight, role: 'group', 'aria-label': description});
         for (let tick = 0; tick <= maxX; tick += step) {
             svg.appendChild(svgElement('line', {x1: x(tick), y1: top, x2: x(tick), y2: top + plotHeight, stroke: '#e6e6e6', 'stroke-width': 1}));
             svg.appendChild(svgElement('line', {x1: x(tick), y1: top + plotHeight, x2: x(tick), y2: top + plotHeight + 6, stroke: '#000000', 'stroke-width': 1.5}));
@@ -440,15 +527,25 @@ if (!LABKEY.skylineprism) {
                     + '\np-value: ' + formatNumber(term.p)
                     + (isNumber(term.fold) ? '\nfold enrichment: ' + formatNumber(term.fold) : '')
                     + (isNumber(term.size) ? '\ngenes: ' + term.size : '');
-            const shortName = term.name.length <= TERM_NAME_LENGTH ? term.name : term.name.substring(0, TERM_NAME_LENGTH - 1) + '...';
-            const label = svgElement('text', {x: left - 10, y: y + BAR_HEIGHT / 2 + TERM_FONT_SIZE * 0.35, 'text-anchor': 'end',
-                'font-size': TERM_FONT_SIZE}, shortName);
-            label.appendChild(svgElement('title', {}, hover));
-            svg.appendChild(label);
-            const bar = svgElement('rect', {x: left, y: y, width: Math.max(1, x(values[i]) - left), height: BAR_HEIGHT, fill: color,
-                stroke: '#222222', 'stroke-width': 1});
-            bar.appendChild(svgElement('title', {}, hover));
-            svg.appendChild(bar);
+            const shortName = term.name.length <= nameLength ? term.name : term.name.substring(0, nameLength - 1) + '...';
+            const group = svgElement('g', {'class': 'skylineprism-term', tabindex: 0, role: 'button', 'aria-pressed': 'false',
+                'aria-label': term.name + ', p-value ' + formatNumber(term.p)});
+            group.appendChild(svgElement('title', {}, hover));
+            group.appendChild(svgElement('text', {x: left - 10, y: y + BAR_HEIGHT / 2 + TERM_FONT_SIZE * 0.35, 'text-anchor': 'end',
+                'font-size': TERM_FONT_SIZE}, shortName));
+            group.appendChild(svgElement('rect', {x: left, y: y, width: Math.max(1, x(values[i]) - left), height: BAR_HEIGHT, fill: color,
+                stroke: '#222222', 'stroke-width': 1}));
+            group.addEventListener('click', function() {
+                onSelect(term);
+            });
+            group.addEventListener('keydown', function(event) {
+                if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    onSelect(term);
+                }
+            });
+            term.element = group;
+            svg.appendChild(group);
         });
         svg.appendChild(svgElement('line', {x1: left, y1: top, x2: left, y2: top + plotHeight, stroke: '#000000', 'stroke-width': 2}));
         svg.appendChild(svgElement('line', {x1: left, y1: top + plotHeight, x2: width - right, y2: top + plotHeight, stroke: '#000000', 'stroke-width': 2}));
@@ -465,12 +562,31 @@ if (!LABKEY.skylineprism) {
      * config.contrastId - the Id of the Contrast row
      * config.contrastName - the name of the contrast
      * config.higherIn - what a positive change is higher in, or null if that is not known
+     * config.onSelect - called with the term when a term is selected, and with null when the selected term is selected
+     *     again. A term has {direction, termId, name, genes}
+     * returns {select(term)}, which displays a term as selected, or no term for null, without calling onSelect
      */
     LABKEY.skylineprism.renderEnrichmentPlots = function(config) {
+        const charted = [];
+        let selected = null;
+        function select(term) {
+            selected = term;
+            charted.forEach(function(t) {
+                t.element.setAttribute('aria-pressed', String(t === term));
+                t.element.setAttribute('opacity', term === null || t === term ? 1 : UNSELECTED_OPACITY);
+            });
+        }
+        function toggle(term) {
+            const next = term === selected ? null : term;
+            select(next);
+            if (config.onSelect) {
+                config.onSelect(next);
+            }
+        }
         LABKEY.Query.selectRows({
             schemaName: 'skylineprism',
             queryName: 'EnrichmentTerm',
-            columns: 'Id,Direction,Source,TermId,TermName,PValue,FoldEnrichment,IntersectionSize',
+            columns: 'Id,Direction,Source,TermId,TermName,PValue,FoldEnrichment,IntersectionSize,Genes',
             filterArray: [LABKEY.Filter.create('ContrastId', config.contrastId)],
             sort: 'PValue,Id',
             maxRows: -1,
@@ -484,6 +600,8 @@ if (!LABKEY.skylineprism) {
                     }
                     const direction = row.Direction.value === 'up' || row.Direction.value === 'down' ? row.Direction.value : 'pooled';
                     (byDirection[direction] = byDirection[direction] || []).push({
+                        direction: direction,
+                        genes: splitNames(row.Genes.value, TERM_GENE_SEPARATOR),
                         name: String(row.TermName.value),
                         source: row.Source.value,
                         termId: row.TermId.value,
@@ -514,7 +632,8 @@ if (!LABKEY.skylineprism) {
                     const description = 'Bar chart of the ' + shown.length + ' most significant enriched terms'
                             + (name === null ? '' : ', ' + name) + ', of ' + config.contrastName
                             + '. Every term is in the Enrichment Terms grid below.';
-                    container.appendChild(enrichmentBarChart(shown, direction.color, width, description));
+                    container.appendChild(enrichmentBarChart(shown, direction.color, width, description, toggle));
+                    Array.prototype.push.apply(charted, shown);
                     charts++;
                 });
                 showMessage(config, charts === 0 ? 'No enrichment terms were imported for this contrast.' : '', false);
@@ -522,6 +641,93 @@ if (!LABKEY.skylineprism) {
             failure: function(error) {
                 showMessage(config, 'The enrichment terms could not be loaded. ' + (error && error.exception ? error.exception : ''), false);
             }
+        });
+        return {select: select};
+    };
+
+    /**
+     * Filters the grid of enrichment terms to one term, or removes that filter for null. The term is found by its id,
+     * or by its name when it has no id.
+     */
+    function filterTermsGrid(regionName, term, filtered) {
+        const region = LABKEY.DataRegions ? LABKEY.DataRegions[regionName] : null;
+        if (!region) {
+            return null;
+        }
+        if (term === null) {
+            if (filtered !== null) {
+                region.clearFilter(filtered.getColumnName());
+            }
+            return null;
+        }
+        const filter = term.termId ? LABKEY.Filter.create('TermId', term.termId) : LABKEY.Filter.create('TermName', term.name);
+        region.replaceFilter(filter, filtered || undefined);
+        return filter;
+    }
+
+    /**
+     * The volcano plot and the enrichment charts of one contrast. Selecting a term in a chart fades the points of the
+     * volcano plot that have none of the term's genes, and filters the Enrichment Terms grid to the term.
+     * config.volcano - the config of renderVolcanoPlot
+     * config.enrichment - the config of renderEnrichmentPlots, or null when the contrast has no enrichment terms
+     * config.markMessageId - the id of the status element that says which term is marked
+     * config.termsRegionName - the name of the data region of the Enrichment Terms grid
+     */
+    LABKEY.skylineprism.renderContrastPlots = function(config) {
+        const markMessage = document.getElementById(config.markMessageId);
+        let enrichment = null;
+        let gridFilter = null;
+        function selectTerm(term) {
+            volcano.markTerm(term);
+            gridFilter = filterTermsGrid(config.termsRegionName, term, gridFilter);
+        }
+        function showMarked(term, marked) {
+            markMessage.textContent = '';
+            if (term === null) {
+                return;
+            }
+            const unmatched = term.genes.length - marked.genes;
+            markMessage.appendChild(document.createTextNode('Highlighted ' + marked.results
+                    + (marked.results === 1 ? ' result' : ' results') + ' with a gene of ' + term.name
+                    + (term.termId ? ' (' + term.termId + ')' : '') + '.'
+                    + (unmatched > 0 ? ' ' + unmatched + ' of its ' + term.genes.length + ' genes match no result.' : '') + ' '));
+            const clear = document.createElement('a');
+            clear.href = '#';
+            clear.className = 'labkey-text-link';
+            clear.textContent = 'Clear';
+            clear.addEventListener('click', function(event) {
+                event.preventDefault();
+                enrichment.select(null);
+                selectTerm(null);
+            });
+            markMessage.appendChild(clear);
+        }
+        const volcano = LABKEY.skylineprism.renderVolcanoPlot(Object.assign({}, config.volcano, {onMark: showMarked}));
+        if (config.enrichment) {
+            enrichment = LABKEY.skylineprism.renderEnrichmentPlots(Object.assign({}, config.enrichment, {onSelect: selectTerm}));
+        }
+    };
+
+    /**
+     * The grid of the enrichment terms of one contrast. The grid is loaded in the page, so a filter that a selected
+     * term sets does not reload the page and the marks on the volcano plot stay.
+     * config.renderTo - the id of the element to draw into
+     * config.regionName - the name of the data region
+     * config.contrastId - the Id of the Contrast row
+     * config.columns - the names of the columns to display
+     * config.maxRows - the number of rows on a page
+     */
+    LABKEY.skylineprism.renderEnrichmentTermsGrid = function(config) {
+        new LABKEY.QueryWebPart({
+            renderTo: config.renderTo,
+            dataRegionName: config.regionName,
+            schemaName: 'skylineprism',
+            queryName: 'EnrichmentTerm',
+            filters: [LABKEY.Filter.create('ContrastId', config.contrastId)],
+            columns: config.columns.join(','),
+            maxRows: config.maxRows,
+            showDetailsColumn: false,
+            frame: 'none'
         });
     };
 

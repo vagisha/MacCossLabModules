@@ -40,6 +40,7 @@ import org.labkey.api.data.CompareType;
 import org.labkey.api.data.DataRegionSelection;
 import org.labkey.api.data.SimpleFilter;
 import org.labkey.api.data.Sort;
+import org.labkey.api.data.TableInfo;
 import org.labkey.api.data.TableSelector;
 import org.labkey.api.query.FieldKey;
 import org.labkey.api.query.QuerySettings;
@@ -138,6 +139,7 @@ public class SkylinePrismController extends SpringActionController
     private static final String SAMPLE_TYPE_UNKNOWN = "unknown type";
     private static final String REGION_HITS = "Hits";
     private static final String REGION_RESULTS = "Results";
+    private static final String REGION_ENRICHMENT_TERMS = "EnrichmentTerms";
     private static final int GRID_PAGE_SIZE = 20;
     // The URL parameter that sets the number of rows on a page of a grid is the name of the grid followed by this.
     private static final String PARAM_MAX_ROWS_SUFFIX = ".maxRows";
@@ -311,14 +313,18 @@ public class SkylinePrismController extends SpringActionController
             Double alpha = PrismOutputParser.parseCommandOption(_contrast.parameters(), OPTION_ALPHA);
             Double minLog2Fc = PrismOutputParser.parseCommandOption(_contrast.parameters(), OPTION_MIN_LOG2FC);
             boolean rawP = PrismOutputParser.hasCommandFlag(_contrast.parameters(), FLAG_RAW_P);
-            JspView<VolcanoPlotBean> plot = new JspView<>("/org/labkey/skylineprism/view/volcanoPlot.jsp",
-                    new VolcanoPlotBean(_contrast.id(), _contrast.name(), design.foldChangeLabel(), new JSONObject()
+            String higherIn = design.higherIn(_contrast.headerLines());
+            TableInfo termTable = schema.getTableOrThrow(SkylinePrismSchema.TABLE_ENRICHMENT_TERM);
+            boolean hasTerms = new TableSelector(termTable, new SimpleFilter(FIELD_CONTRAST_ID, _contrast.id()), null).exists();
+            JspView<ContrastPlotsBean> plots = new JspView<>("/org/labkey/skylineprism/view/contrastPlots.jsp",
+                    new ContrastPlotsBean(_contrast.id(), _contrast.name(), design.foldChangeLabel(), new JSONObject()
                             .put("alpha", alpha)
                             .put("minLog2Fc", minLog2Fc)
                             .put("rawP", rawP)
-                            .put("corrected", !CORRECTION_NONE.equalsIgnoreCase(_contrast.correction()))));
-            plot.setTitle("Differential abundance");
-            view.addView(plot);
+                            .put("corrected", !CORRECTION_NONE.equalsIgnoreCase(_contrast.correction())),
+                            higherIn, enrichmentNote(_contrast.parameters(), higherIn), hasTerms, REGION_ENRICHMENT_TERMS));
+            plots.setTitle("Differential abundance and functional enrichment");
+            view.addView(plots);
 
             if (alpha != null && alpha > 0)
             {
@@ -333,14 +339,12 @@ public class SkylinePrismController extends SpringActionController
                 view.addView(results);
             }
 
-            String higherIn = design.higherIn(_contrast.headerLines());
-            JspView<EnrichmentPlotBean> enrichment = new JspView<>("/org/labkey/skylineprism/view/enrichmentPlot.jsp",
-                    new EnrichmentPlotBean(_contrast.id(), _contrast.name(), higherIn, enrichmentNote(_contrast.parameters(), higherIn)));
-            enrichment.setTitle("Functional enrichment (g:Profiler)");
-            view.addView(enrichment);
-
-            QueryView terms = filteredQueryView(schema, SkylinePrismSchema.TABLE_ENRICHMENT_TERM, "EnrichmentTerms", FIELD_CONTRAST_ID,
-                    _contrast.id(), errors);
+            List<String> termColumns = termTable.getDefaultVisibleColumns().stream()
+                    .filter(column -> !column.equals(FIELD_CONTRAST_ID))
+                    .map(FieldKey::toString)
+                    .toList();
+            JspView<EnrichmentTermsGridBean> terms = new JspView<>("/org/labkey/skylineprism/view/enrichmentTermsGrid.jsp",
+                    new EnrichmentTermsGridBean(_contrast.id(), REGION_ENRICHMENT_TERMS, termColumns, GRID_PAGE_SIZE));
             terms.setTitle("Enrichment Terms");
             view.addView(terms);
             return view;
@@ -689,17 +693,19 @@ public class SkylinePrismController extends SpringActionController
     }
 
     /**
-     * The bean of volcanoPlot.jsp. rule is Skyline-PRISM's hit rule, read from the saved command. alpha and minLog2Fc are
-     * its thresholds, and either one is absent when the command does not give a number for it. rawP is true when the
-     * rule tests the p-value and not the adjusted p-value. corrected is true when a multiple-testing correction ran.
+     * The bean of contrastPlots.jsp.
+     * rule is Skyline-PRISM's hit rule, read from the saved command. alpha and minLog2Fc are its thresholds, and either
+     * one is absent when the command does not give a number for it. rawP is true when the rule tests the p-value and not
+     * the adjusted p-value. corrected is true when a multiple-testing correction ran.
+     * higherIn is what a positive change is higher in, or null if that is not known.
+     * enrichmentNote says how the enrichment was run, or is null when quant_parameters.json does not say that it was run.
+     * termsRegionName is the data region of the Enrichment Terms grid, which a selected term filters.
      */
-    public record VolcanoPlotBean(int contrastId, String contrastName, String xLabel, JSONObject rule) {}
+    public record ContrastPlotsBean(int contrastId, String contrastName, String xLabel, JSONObject rule, @Nullable String higherIn,
+                                    @Nullable String enrichmentNote, boolean hasEnrichmentTerms, String termsRegionName) {}
 
-    /**
-     * The bean of enrichmentPlot.jsp. higherIn is what a positive change is higher in, or null if that is not known.
-     * note says how the enrichment was run, or is null when quant_parameters.json does not say that it was run.
-     */
-    public record EnrichmentPlotBean(int contrastId, String contrastName, @Nullable String higherIn, @Nullable String note) {}
+    /** The bean of enrichmentTermsGrid.jsp. columns are the names of the columns to display. */
+    public record EnrichmentTermsGridBean(int contrastId, String regionName, List<String> columns, int maxRows) {}
 
     /**
      * How Skyline-PRISM ran the enrichment, from quant_parameters.json. The organism, the sources and whether the hits
